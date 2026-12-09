@@ -1,0 +1,1849 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Análisis léxico · Compiladores · Compiladores</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se traduce un lenguaje a código que ejecuta la máquina: análisis léxico y sintáctico LL y LR, análisis semántico, representación intermedia y SSA, optimizaciones, asignación de registros, WebAssembly, recolección de basura, JIT y LLVM, compilando Ceiba, el lenguaje diseñado en Lenguajes de programación.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="analisis-lexico">
+<header class="topbar"><a class="brand" href="index.html"><b>Compiladores</b></a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 02 DE 14</span><h1>Análisis léxico: de expresiones regulares a autómatas</h1><p class="lede">Antes de buscar estructura hay que cortar el texto en palabras. Este capítulo convierte las expresiones regulares de los tokens de Ceiba en un autómata finito determinista que las reconoce todas a la vez: la construcción de Thompson, la de subconjuntos y la minimización de Hopcroft, cada una con su demostración, y la regla del lexema más largo que decide cuando dos patrones compiten. Termina con lo que hacen lex, flex y re2c, y con el mensaje de error que señala la columna exacta.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>Tokens, lexemas y patrones</h2><div class="analogia"><b>Imagínalo así</b><p>Al leer una frase no ves letras sueltas: ves palabras. Tu ojo corta el texto en pedazos y a cada pedazo le pone una etiqueta, «verbo», «número», «puntuación», sin pensar en lo que la frase significa. Los espacios y las tildes de la sangría no cuentan: son el aire entre palabras. El <b>análisis léxico</b> (<i>lexical analysis</i>, o <i>scanning</i>) hace exactamente eso con el programa: lo corta en <b>tokens</b> y descarta lo que no importa.</p></div><div class="prose"><p>Tres palabras, tres cosas distintas. Un <b>lexema</b> (<i>lexeme</i>) es el pedazo de texto concreto: <code>sin_divisor</code>, <code>42</code>, <code>-&gt;</code>. Un <b>token</b> (o ficha, <i>token</i>) es el lexema ya clasificado, con su clase, su texto y su posición. Un <b>patrón</b> (<i>pattern</i>) es la regla que describe todos los lexemas de una clase. Ceiba, el lenguaje de <a href="https://aaramirez.github.io/lenguajes-de-programacion/02-sintaxis-concreta-y-abstracta.html" target="_blank" rel="noopener">Lenguajes de programación</a>, tiene siete clases de ficha: <code>ENTERO</code>, <code>NOMBRE</code>, <code>CONSTRUCTOR</code>, <code>RESERVADA</code>, <code>SIMBOLO</code>, <code>SEP</code> y <code>FIN</code>. Los comentarios y los espacios se reconocen y se tiran.</p></div><figure class="fig fig-esquema" id="02-diagrama-1"><div class="lienzo"><svg viewBox="0 0 900 452" style="min-width:760px" role="img" aria-label="De texto a fichas. Arriba, la línea let rec sin_divisor d = de primos.ceiba y las cinco fichas que produce el análisis léxico: let y rec son RESERVADA, sin_divisor y d son NOMBRE, el signo igual es SIMBOLO. Abajo, la tabla de patrones del analizador léxico de Ceiba, una fila por clase de ficha: ENTERO es [0-9]+, NOMBRE es una letra o guion bajo seguida de letras, dígitos, guiones bajos o apóstrofos, las palabras reservadas se leen como NOMBRE y se buscan en una tabla, SIMBOLO es una lista de símbolos, y el comentario y los espacios se descartan.">
+<defs><marker id="c2d1-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="18" class="t t-xs t-b k-red" text-anchor="start">DEL TEXTO A LAS FICHAS: LEXEMAS, CLASES Y PATRONES</text>
+<rect x="10" y="30" width="880" height="36" rx="7" class="caja"/>
+<text x="24" y="54" class="t t-xs t-b t-m" text-anchor="start">texto</text>
+<text x="450" y="54" class="t t-mono" text-anchor="middle" style="font-size:16px">let rec sin_divisor d =</text>
+<path d="M450 68L450 92" class="ln" marker-end="url(#c2d1-m)"/>
+<text x="466" y="84" class="t t-s t-m" text-anchor="start">análisis léxico: el autómata corta el texto y clasifica cada pedazo</text>
+<rect x="10" y="100" width="166" height="52" rx="7" class="c-red"/>
+<text x="93" y="120" class="t t-xs t-b k-red" text-anchor="middle">RESERVADA</text>
+<text x="93" y="141" class="t t-mono" text-anchor="middle" style="font-size:14px;font-weight:700">let</text>
+<text x="93" y="166" class="t t-s t-m" text-anchor="middle">línea 11, col. 3</text>
+<rect x="188" y="100" width="166" height="52" rx="7" class="c-red"/>
+<text x="271" y="120" class="t t-xs t-b k-red" text-anchor="middle">RESERVADA</text>
+<text x="271" y="141" class="t t-mono" text-anchor="middle" style="font-size:14px;font-weight:700">rec</text>
+<text x="271" y="166" class="t t-s t-m" text-anchor="middle">línea 11, col. 7</text>
+<rect x="366" y="100" width="166" height="52" rx="7" class="c-enl"/>
+<text x="449" y="120" class="t t-xs t-b k-enl" text-anchor="middle">NOMBRE</text>
+<text x="449" y="141" class="t t-mono" text-anchor="middle" style="font-size:14px;font-weight:700">sin_divisor</text>
+<text x="449" y="166" class="t t-s t-m" text-anchor="middle">línea 11, col. 11</text>
+<rect x="544" y="100" width="166" height="52" rx="7" class="c-enl"/>
+<text x="627" y="120" class="t t-xs t-b k-enl" text-anchor="middle">NOMBRE</text>
+<text x="627" y="141" class="t t-mono" text-anchor="middle" style="font-size:14px;font-weight:700">d</text>
+<text x="627" y="166" class="t t-s t-m" text-anchor="middle">línea 11, col. 23</text>
+<rect x="722" y="100" width="166" height="52" rx="7" class="c-tra"/>
+<text x="805" y="120" class="t t-xs t-b k-tra" text-anchor="middle">SIMBOLO</text>
+<text x="805" y="141" class="t t-mono" text-anchor="middle" style="font-size:14px;font-weight:700">=</text>
+<text x="805" y="166" class="t t-s t-m" text-anchor="middle">línea 11, col. 25</text>
+<text x="14" y="196" class="t t-xs t-b k-red" text-anchor="start">LA TABLA DE PATRONES: UNA FILA POR CLASE DE FICHA</text>
+<rect x="10" y="204" width="150" height="26" rx="0" class="c-red"/>
+<text x="18" y="221" class="t t-b t-s" text-anchor="start">clase</text>
+<rect x="160" y="204" width="190" height="26" rx="0" class="c-red"/>
+<text x="168" y="221" class="t t-b t-s" text-anchor="start">lexemas de ejemplo</text>
+<rect x="350" y="204" width="360" height="26" rx="0" class="c-red"/>
+<text x="358" y="221" class="t t-b t-s" text-anchor="start">patrón (expresión regular)</text>
+<rect x="710" y="204" width="180" height="26" rx="0" class="c-red"/>
+<text x="718" y="221" class="t t-b t-s" text-anchor="start">qué pasa con el lexema</text>
+<rect x="10" y="230" width="150" height="34" rx="0" class="caja"/>
+<rect x="160" y="230" width="190" height="34" rx="0" class="caja"/>
+<rect x="350" y="230" width="360" height="34" rx="0" class="caja"/>
+<rect x="710" y="230" width="180" height="34" rx="0" class="caja"/>
+<text x="18" y="252" class="t t-b t-s k-apl" text-anchor="start">ENTERO</text>
+<text x="168" y="252" class="t t-mono" text-anchor="start" style="font-size:11px">7   30   2</text>
+<text x="358" y="252" class="t t-mono" text-anchor="start" style="font-size:11px">[0-9]+</text>
+<text x="718" y="252" class="t t-s" text-anchor="start">se emite la ficha</text>
+<rect x="10" y="264" width="150" height="34" rx="0" class="caja"/>
+<rect x="160" y="264" width="190" height="34" rx="0" class="caja"/>
+<rect x="350" y="264" width="360" height="34" rx="0" class="caja"/>
+<rect x="710" y="264" width="180" height="34" rx="0" class="caja"/>
+<text x="18" y="286" class="t t-b t-s k-enl" text-anchor="start">NOMBRE</text>
+<text x="168" y="286" class="t t-mono" text-anchor="start" style="font-size:11px">filter   sin_divisor   d</text>
+<text x="358" y="286" class="t t-mono" text-anchor="start" style="font-size:11px">[a-z_][A-Za-z0-9_']*</text>
+<text x="718" y="286" class="t t-s" text-anchor="start">se emite (o RESERVADA, si está en la tabla)</text>
+<rect x="10" y="298" width="150" height="34" rx="0" class="caja"/>
+<rect x="160" y="298" width="190" height="34" rx="0" class="caja"/>
+<rect x="350" y="298" width="360" height="34" rx="0" class="caja"/>
+<rect x="710" y="298" width="180" height="34" rx="0" class="caja"/>
+<text x="18" y="320" class="t t-b t-s k-red" text-anchor="start">RESERVADA</text>
+<text x="168" y="320" class="t t-mono" text-anchor="start" style="font-size:11px">let   rec   if   match</text>
+<text x="358" y="320" class="t t-mono" text-anchor="start" style="font-size:11px">sin patrón propio: se lee como NOMBRE</text>
+<text x="718" y="320" class="t t-s" text-anchor="start">se busca en la tabla de 25 palabras</text>
+<rect x="10" y="332" width="150" height="34" rx="0" class="caja"/>
+<rect x="160" y="332" width="190" height="34" rx="0" class="caja"/>
+<rect x="350" y="332" width="360" height="34" rx="0" class="caja"/>
+<rect x="710" y="332" width="180" height="34" rx="0" class="caja"/>
+<text x="18" y="354" class="t t-b t-s k-tra" text-anchor="start">SIMBOLO</text>
+<text x="168" y="354" class="t t-mono" text-anchor="start" style="font-size:11px">-&gt;   ::   &lt;=   (   %</text>
+<text x="358" y="354" class="t t-mono" text-anchor="start" style="font-size:11px">"-&gt;" | "::" | … | [+\-*/%&lt;&gt;^!;,.()…]</text>
+<text x="718" y="354" class="t t-s" text-anchor="start">se emite la ficha</text>
+<rect x="10" y="366" width="150" height="34" rx="0" class="caja"/>
+<rect x="160" y="366" width="190" height="34" rx="0" class="caja"/>
+<rect x="350" y="366" width="360" height="34" rx="0" class="caja"/>
+<rect x="710" y="366" width="180" height="34" rx="0" class="caja"/>
+<text x="18" y="388" class="t t-b t-s k-warm" text-anchor="start">COMENTARIO</text>
+<text x="168" y="388" class="t t-mono" text-anchor="start" style="font-size:11px">-- primos.ceiba</text>
+<text x="358" y="388" class="t t-mono" text-anchor="start" style="font-size:11px">"--" [^\n]*</text>
+<text x="718" y="388" class="t t-s" text-anchor="start">se descarta</text>
+<rect x="10" y="400" width="150" height="34" rx="0" class="caja"/>
+<rect x="160" y="400" width="190" height="34" rx="0" class="caja"/>
+<rect x="350" y="400" width="360" height="34" rx="0" class="caja"/>
+<rect x="710" y="400" width="180" height="34" rx="0" class="caja"/>
+<text x="18" y="422" class="t t-b t-s k-warm" text-anchor="start">ESPACIO</text>
+<text x="168" y="422" class="t t-mono" text-anchor="start" style="font-size:11px">␣   ↵   (sangría)</text>
+<text x="358" y="422" class="t t-mono" text-anchor="start" style="font-size:11px">[ \t\r\n]+</text>
+<text x="718" y="422" class="t t-s" text-anchor="start">se descarta</text>
+<text x="14" y="448" class="t t-s t-m" text-anchor="start">El comentario y los espacios no llegan al analizador sintáctico; la regla del lexema más largo decide cuando dos patrones compiten.</text>
+</svg></div><figcaption><b>De texto a fichas.</b> La línea <code>let rec sin_divisor d =</code> de <code>primos.ceiba</code> produce cinco tokens, cada uno con su clase y su posición. Abajo, la tabla de patrones: una fila por clase. Las palabras reservadas no tienen patrón propio: se leen como <code>NOMBRE</code> y se buscan en una tabla de 25 palabras. El comentario y los espacios se reconocen y se descartan.</figcaption></figure><div class="prose"><p>Dos razones explican por qué esta fase existe aparte. La primera es de ingeniería: separar «qué es una palabra» de «cómo se combinan» hace que el analizador sintáctico del <a href="03-analisis-sintactico-descendente.html">capítulo siguiente</a> trabaje con 103 tokens y no con 409 caracteres. En <code>primos.ceiba</code> hay 103 tokens visibles (24 reservadas, 40 nombres, 32 símbolos y 7 enteros) más 3 separadores <code>SEP</code> y el <code>FIN</code>: 107. La segunda es de teoría: lo que se escribe con letras sueltas es un lenguaje <b>regular</b> (<i>regular language</i>), y los lenguajes regulares se reconocen con una máquina sin memoria, rápida y generable. Que ese reparto sea posible es el hilo de todo el capítulo.</p></div></section>
+<section><h2>Las expresiones regulares y los autómatas están en Teoría de la computación; aquí se implementan</h2><div class="prose"><p>Este capítulo no repite la teoría. La equivalencia entre expresiones regulares y autómatas, y por qué los AFN y los AFD reconocen los mismos lenguajes, está en <a href="https://aaramirez.github.io/teoria-de-la-computacion/03-no-determinismo.html" target="_blank" rel="noopener">no determinismo</a> y en <a href="https://aaramirez.github.io/teoria-de-la-computacion/04-expresiones-regulares.html" target="_blank" rel="noopener">expresiones regulares</a>. Aquí se supone que ya sabes qué es un <b>autómata finito no determinista</b> (<b>AFN</b>, <i>nondeterministic finite automaton</i>) con transiciones <span class="math">\varepsilon</span> y un <b>autómata finito determinista</b> (<b>AFD</b>, <i>deterministic finite automaton</i>, <code>DFA</code> en la biblioteca de la práctica), y se hace lo que la teoría no hace: construirlos con un programa, medirlos y usarlos.</p><p>La notación de los patrones es la de las herramientas: <code>a | b</code> (unión), <code>a b</code> (concatenación), <code>a*</code> (cero o más), <code>a+</code> (una o más), <code>a?</code> (opcional), <code>[a-z]</code> (un carácter de un rango), <code>[^x]</code> (cualquiera menos <span class="math">x</span>) y <code>"-&gt;"</code> (texto literal). Los de Ceiba, en orden de prioridad:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">ESPACIO     = [ \t\r\n]+</span>
+<span class="ln">COMENTARIO  = "--" [^\n]*</span>
+<span class="ln">ENTERO      = [0-9]+</span>
+<span class="ln">NOMBRE      = [a-z_] [A-Za-z0-9_']*</span>
+<span class="ln">CONSTRUCTOR = [A-Z] [A-Za-z0-9_']*</span>
+<span class="ln">VARTIPO     = "'" [A-Za-z] [A-Za-z0-9_]*</span>
+<span class="ln">CADENA      = "\"" ( [^"\\] | "\\" . )* "\""</span>
+<span class="ln">SIMBOLO     = "-&gt;" | "::" | ":=" | "==" | "!=" | "&lt;=" | "&gt;=" | "&amp;&amp;" | "||" | [+\-*/%&lt;&gt;^!;,.()\[\]{}=|:]</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>(Las clases reales aceptan también letras con tilde; aquí se omiten para que quepan.) Son ocho patrones y no siete clases: <code>ESPACIO</code> y <code>COMENTARIO</code> se descartan, <code>RESERVADA</code> sale de una tabla, <code>SEP</code> y <code>FIN</code> las agrega el escáner, y <code>CADENA</code> y <code>VARTIPO</code> se reconocen solo para rechazarlas o para las anotaciones de tipo. Las preguntas son: ¿cómo se convierten en una sola máquina?, ¿qué tamaño tiene? y ¿cómo decide cuando dos aceptan el mismo texto? Con los números que salen de construir la máquina de verdad: el AFN tiene 73 estados, el AFD de subconjuntos 35 y el AFD mínimo 17, sobre 41 clases de caracteres. La tabla del AFD mínimo es de <span class="math">17 \times 41 = 697</span> celdas, de las cuales 195 tienen una transición. Eso es todo el analizador léxico de Ceiba: una tabla de 17 filas.</p></div></section>
+<section><h2>La construcción de Thompson: de expresión regular a AFN</h2><div class="analogia"><b>Imagínalo así</b><p>Una expresión regular es una instrucción de armado hecha de piezas de lego. Un carácter es una pieza con una entrada y una salida; unir dos piezas en fila es la concatenación; ponerlas en paralelo con un desvío al principio y otro al final es la unión; y un lazo que vuelve atrás es la estrella. La construcción de <b>Thompson</b> (<i>Thompson's construction</i>, 1968) es el manual que dice cómo armar cada operador a partir de las piezas de sus operandos, sin mirar adentro de ellas.</p></div><figure class="fig fig-esquema" id="02-diagrama-2"><div class="lienzo"><svg viewBox="0 0 900 470" style="min-width:760px" role="img" aria-label="Las piezas de la construcción de Thompson. Seis recuadros muestran cómo se arma el autómata de cada operador a partir del autómata de sus partes: un carácter a es una transición entre dos estados; la concatenación st une el final de s con el inicio de t; la unión s o t abre dos ramas con transiciones vacías y las junta; la estrella s repetida cero o más veces agrega un lazo de regreso y un salto; el más s repetida una o más veces lleva solo el lazo de regreso; la opción s opcional lleva solo el salto. El estado de entrada de cada pieza no recibe flechas y el de salida no las emite.">
+<defs><marker id="c2d2-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="18" class="t t-xs t-b k-red" text-anchor="start">LA CONSTRUCCIÓN DE THOMPSON: SEIS PIEZAS, UNA ENTRADA Y UNA SALIDA CADA UNA</text>
+<rect x="10" y="30" width="286" height="204" rx="8" class="caja"/>
+<text x="22" y="52" class="t t-b" text-anchor="start">a</text>
+<text x="22" y="70" class="t t-s t-m" text-anchor="start">un carácter: 2 estados</text>
+<circle cx="70" cy="150" r="11" class="caja"/>
+<text x="70" y="154" class="t t-s t-mono" text-anchor="middle">i</text>
+<circle cx="236" cy="150" r="11" class="c-enl"/>
+<circle cx="236" cy="150" r="7" class="caja" style="fill:none"/>
+<text x="236" y="154" class="t t-s t-mono" text-anchor="middle">f</text>
+<path d="M81 150L223 150" class="ln" marker-end="url(#c2d2-m)"/>
+<text x="153" y="142" class="t t-s t-mono" text-anchor="middle">a</text>
+<text x="153" y="210" class="t t-s t-m" text-anchor="middle">es el único caso base</text>
+<rect x="307" y="30" width="286" height="204" rx="8" class="caja"/>
+<text x="319" y="52" class="t t-b" text-anchor="start">st</text>
+<text x="319" y="70" class="t t-s t-m" text-anchor="start">concatenación: el final de s es el inicio de t</text>
+<circle cx="347" cy="150" r="11" class="caja"/>
+<text x="347" y="154" class="t t-s t-mono" text-anchor="middle">i</text>
+<rect x="371" y="136" width="56" height="28" rx="6" class="c-red"/>
+<text x="399" y="155" class="t t-mono" text-anchor="middle">N(s)</text>
+<circle cx="455" cy="150" r="11" class="caja"/>
+<text x="455" y="154" class="t t-s t-mono" text-anchor="middle">m</text>
+<rect x="467" y="136" width="56" height="28" rx="6" class="c-red"/>
+<text x="495" y="155" class="t t-mono" text-anchor="middle">N(t)</text>
+<circle cx="553" cy="150" r="11" class="c-enl"/>
+<circle cx="553" cy="150" r="7" class="caja" style="fill:none"/>
+<text x="553" y="154" class="t t-s t-mono" text-anchor="middle">f</text>
+<path d="M358 150L370 150" class="ln" marker-end="url(#c2d2-m)"/>
+<path d="M427 150L443 150" class="ln" marker-end="url(#c2d2-m)"/>
+<path d="M523 150L540 150" class="ln" marker-end="url(#c2d2-m)"/>
+<text x="450" y="210" class="t t-s t-m" text-anchor="middle">se comparte m: un estado menos</text>
+<rect x="604" y="30" width="286" height="204" rx="8" class="caja"/>
+<text x="616" y="52" class="t t-b" text-anchor="start">s | t</text>
+<text x="616" y="70" class="t t-s t-m" text-anchor="start">unión: dos estados nuevos</text>
+<circle cx="638" cy="148" r="11" class="caja"/>
+<text x="638" y="152" class="t t-s t-mono" text-anchor="middle">i</text>
+<circle cx="856" cy="148" r="11" class="c-enl"/>
+<circle cx="856" cy="148" r="7" class="caja" style="fill:none"/>
+<text x="856" y="152" class="t t-s t-mono" text-anchor="middle">f</text>
+<rect x="718" y="100" width="56" height="28" rx="6" class="c-red"/>
+<text x="746" y="119" class="t t-mono" text-anchor="middle">N(s)</text>
+<rect x="718" y="168" width="56" height="28" rx="6" class="c-red"/>
+<text x="746" y="187" class="t t-mono" text-anchor="middle">N(t)</text>
+<path d="M648 142L716 116" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<text x="682" y="118" class="t t-s t-mono" text-anchor="middle">ε</text>
+<path d="M648 154L716 180" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<text x="682" y="178" class="t t-s t-mono" text-anchor="middle">ε</text>
+<path d="M774 116L846 142" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<text x="816" y="118" class="t t-s t-mono" text-anchor="middle">ε</text>
+<path d="M774 180L846 154" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<text x="816" y="178" class="t t-s t-mono" text-anchor="middle">ε</text>
+<rect x="10" y="244" width="286" height="204" rx="8" class="caja"/>
+<text x="22" y="266" class="t t-b" text-anchor="start">s*</text>
+<text x="22" y="284" class="t t-s t-m" text-anchor="start">cero o más veces: 2 estados nuevos</text>
+<circle cx="44" cy="364" r="11" class="caja"/>
+<text x="44" y="368" class="t t-s t-mono" text-anchor="middle">i</text>
+<circle cx="98" cy="364" r="11" class="caja"/>
+<text x="98" y="368" class="t t-s t-mono" text-anchor="middle">a</text>
+<rect x="122" y="350" width="56" height="28" rx="6" class="c-red"/>
+<text x="150" y="369" class="t t-mono" text-anchor="middle">N(s)</text>
+<circle cx="210" cy="364" r="11" class="caja"/>
+<text x="210" y="368" class="t t-s t-mono" text-anchor="middle">b</text>
+<circle cx="262" cy="364" r="11" class="c-enl"/>
+<circle cx="262" cy="364" r="7" class="caja" style="fill:none"/>
+<text x="262" y="368" class="t t-s t-mono" text-anchor="middle">f</text>
+<path d="M55 364L87 364" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<path d="M109 364L121 364" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<path d="M178 364L199 364" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<path d="M221 364L251 364" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<path d="M210 353C210 306 98 306 98 352" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<text x="154" y="296" class="t t-s t-mono" text-anchor="middle">ε (otra vuelta)</text>
+<path d="M44 375C44 434 262 434 262 375" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<text x="153" y="430" class="t t-s t-mono" text-anchor="middle">ε (cero veces)</text>
+<rect x="307" y="244" width="286" height="204" rx="8" class="caja"/>
+<text x="319" y="266" class="t t-b" text-anchor="start">s+</text>
+<text x="319" y="284" class="t t-s t-m" text-anchor="start">una o más veces: sin el salto</text>
+<circle cx="341" cy="364" r="11" class="caja"/>
+<text x="341" y="368" class="t t-s t-mono" text-anchor="middle">i</text>
+<circle cx="395" cy="364" r="11" class="caja"/>
+<text x="395" y="368" class="t t-s t-mono" text-anchor="middle">a</text>
+<rect x="419" y="350" width="56" height="28" rx="6" class="c-red"/>
+<text x="447" y="369" class="t t-mono" text-anchor="middle">N(s)</text>
+<circle cx="507" cy="364" r="11" class="caja"/>
+<text x="507" y="368" class="t t-s t-mono" text-anchor="middle">b</text>
+<circle cx="559" cy="364" r="11" class="c-enl"/>
+<circle cx="559" cy="364" r="7" class="caja" style="fill:none"/>
+<text x="559" y="368" class="t t-s t-mono" text-anchor="middle">f</text>
+<path d="M352 364L384 364" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<path d="M406 364L418 364" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<path d="M475 364L496 364" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<path d="M518 364L548 364" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<path d="M507 353C507 306 395 306 395 352" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<text x="451" y="296" class="t t-s t-mono" text-anchor="middle">ε (otra vuelta)</text>
+<text x="450" y="430" class="t t-s t-m" text-anchor="middle">obliga a pasar por N(s) al menos una vez</text>
+<rect x="604" y="244" width="286" height="204" rx="8" class="caja"/>
+<text x="616" y="266" class="t t-b" text-anchor="start">s?</text>
+<text x="616" y="284" class="t t-s t-m" text-anchor="start">opcional: 2 estados nuevos</text>
+<circle cx="638" cy="364" r="11" class="caja"/>
+<text x="638" y="368" class="t t-s t-mono" text-anchor="middle">i</text>
+<circle cx="692" cy="364" r="11" class="caja"/>
+<text x="692" y="368" class="t t-s t-mono" text-anchor="middle">a</text>
+<rect x="716" y="350" width="56" height="28" rx="6" class="c-red"/>
+<text x="744" y="369" class="t t-mono" text-anchor="middle">N(s)</text>
+<circle cx="804" cy="364" r="11" class="caja"/>
+<text x="804" y="368" class="t t-s t-mono" text-anchor="middle">b</text>
+<circle cx="856" cy="364" r="11" class="c-enl"/>
+<circle cx="856" cy="364" r="7" class="caja" style="fill:none"/>
+<text x="856" y="368" class="t t-s t-mono" text-anchor="middle">f</text>
+<path d="M649 364L681 364" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<path d="M703 364L715 364" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<path d="M772 364L793 364" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<path d="M815 364L845 364" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<path d="M638 375C638 434 856 434 856 375" class="ln ln-d" marker-end="url(#c2d2-m)"/>
+<text x="747" y="430" class="t t-s t-mono" text-anchor="middle">ε (saltarse N(s))</text>
+<text x="14" y="462" class="t t-s t-m" text-anchor="start">Línea punteada: transición ε (no consume ningún carácter). Cada pieza tiene un solo estado de entrada, sin flechas que lleguen, y uno de salida, sin flechas que salgan.</text>
+</svg></div><figcaption><b>Las seis piezas.</b> Cada operador arma el autómata de la expresión a partir del autómata de sus partes, que se dibujan como cajas <span class="math">N(s)</span> con un solo estado de entrada <span class="math">i</span> y uno de salida <span class="math">f</span>. Las flechas punteadas son transiciones <span class="math">\varepsilon</span>.</figcaption></figure><div class="prose"><p>La construcción pide poco, y por eso funciona.</p></div><div class="enunciado enunciado-definicion" id="c2-def-thompson"><p class="enunciado-t"><b>Definición 2.1</b> <span class="nombre">(construcción de Thompson)</span></p><p>Para cada expresión regular <span class="math">r</span> se construye un AFN <span class="math">N(r)</span> con un estado inicial <span class="math">i</span> sin transiciones entrantes y un estado final <span class="math">f</span> sin transiciones salientes. <b>Un carácter</b> <span class="math">a</span> da dos estados y una transición <span class="math">i \xrightarrow{a} f</span>. <b>Concatenación</b> <span class="math">st</span>: se identifica <span class="math">f_s</span> con <span class="math">i_t</span>. <b>Unión</b> <span class="math">s \mid t</span>: estado nuevo <span class="math">i</span> con <span class="math">\varepsilon</span> hacia <span class="math">i_s</span> e <span class="math">i_t</span>, estado nuevo <span class="math">f</span> con <span class="math">\varepsilon</span> desde <span class="math">f_s</span> y <span class="math">f_t</span>. <b>Estrella</b> <span class="math">s^*</span>: <span class="math">i</span> nuevo con <span class="math">\varepsilon</span> hacia <span class="math">i_s</span> y hacia <span class="math">f</span> nuevo, y <span class="math">\varepsilon</span> de <span class="math">f_s</span> hacia <span class="math">i_s</span> y hacia <span class="math">f</span>. <b>Más</b> <span class="math">s^+</span> es <span class="math">s^*</span> sin el salto <span class="math">i \to f</span>, y <b>opcional</b> <span class="math">s?</span> es <span class="math">s^*</span> sin el lazo de regreso.</p></div><div class="enunciado enunciado-teorema" id="c2-teo-thompson"><p class="enunciado-t"><b>Teorema 2.2</b> <span class="nombre">(tamaño y forma del AFN de Thompson)</span></p><p>Sea <span class="math">r</span> una expresión con <span class="math">m</span> apariciones de caracteres y operadores <code>|</code>, <code>*</code>, <code>+</code>, <code>?</code> (la concatenación no cuenta). Entonces <span class="math">N(r)</span> reconoce <span class="math">L(r)</span>, tiene a lo más <span class="math">2m</span> estados y cada estado tiene o una sola transición con un carácter y ninguna <span class="math">\varepsilon</span>, o a lo más dos transiciones <span class="math">\varepsilon</span> y ningún carácter.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c2-teo-thompson">Teorema 2.2</a></summary><p>Por inducción sobre la estructura de <span class="math">r</span>. <b>Caso base</b>: un carácter tiene <span class="math">m = 1</span> y 2 estados, <span class="math">i</span> con una transición de carácter y <span class="math">f</span> sin salidas. <b>Concatenación</b>: <span class="math">|N(st)| = |N(s)| + |N(t)| - 1 \le 2m_s + 2m_t - 1 \le 2(m_s + m_t)</span>. Los estados son los de <span class="math">N(s)</span> y <span class="math">N(t)</span>, y el que se identifica, <span class="math">f_s = i_t</span>, tenía en <span class="math">N(s)</span> cero salidas y en <span class="math">N(t)</span> las de <span class="math">i_t</span>, así que conserva la forma. <b>Unión</b>: <span class="math">|N(s \mid t)| = |N(s)| + |N(t)| + 2 \le 2(m_s + m_t + 1)</span>; los dos estados nuevos tienen exactamente dos <span class="math">\varepsilon</span> el primero y ninguna el último. <b>Estrella</b>: <span class="math">|N(s^*)| = |N(s)| + 2 \le 2(m_s + 1)</span>, con <span class="math">i</span> y <span class="math">f_s</span> con dos <span class="math">\varepsilon</span>. En los tres casos <span class="math">i</span> no recibe flechas y <span class="math">f</span> no emite. <b>Corrección</b>: un camino de <span class="math">i</span> a <span class="math">f</span> en <span class="math">N(s \mid t)</span> pasa por exactamente una de las dos ramas, y su etiqueta está en <span class="math">L(s) \cup L(t)</span>; en <span class="math">N(s^*)</span> pasa <span class="math">k \ge 0</span> veces por <span class="math">N(s)</span> y su etiqueta está en <span class="math">L(s)^k</span>; y la concatenación pega un camino de <span class="math">N(s)</span> con uno de <span class="math">N(t)</span>. Los lenguajes coinciden con las definiciones de <span class="math">\cup</span>, <span class="math">\cdot</span> y <span class="math">^*</span>. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>Los ocho patrones de Ceiba se unen con un estado inicial global y una transición <span class="math">\varepsilon</span> hacia el inicial de cada uno, y cada estado final recuerda de qué patrón vino. Por patrón, el AFN tiene 4 estados (<code>ESPACIO</code>), 6 (<code>COMENTARIO</code>), 4 (<code>ENTERO</code>), 5 (<code>NOMBRE</code>), 5 (<code>CONSTRUCTOR</code>), 6 (<code>VARTIPO</code>), 11 (<code>CADENA</code>) y 31 (<code>SIMBOLO</code>, con sus 9 símbolos dobles y una clase para los de un carácter): 72 más el inicial global, 73. El tamaño es lineal en la expresión, y eso es lo único que se pide a un AFN: que sea barato de construir. Ejecutarlo es otra historia, porque en cada carácter habría que seguir varios caminos a la vez.</p></div></section>
+<section><h2>La construcción de subconjuntos: de AFN a AFD</h2><div class="analogia"><b>Imagínalo así</b><p>Persigues a un sospechoso en una ciudad donde, en cada esquina, puede haber tomado cualquiera de varias calles. No sabes por cuál fue, así que no sigues un camino: llevas la lista de todas las esquinas donde podría estar ahora. Con cada nueva pista (un carácter), tachas las que no encajan y agregas las que siguen. Esa lista <b>es</b> el estado. Si las listas posibles son pocas, puedes numerarlas y tienes un autómata determinista: la <b>construcción de subconjuntos</b> (<i>subset construction</i>, <i>powerset construction</i>).</p></div><div class="prose"><p>El algoritmo es corto. Dado un conjunto de estados del AFN <span class="math">D</span> y un carácter <span class="math">c</span>, <b>mover</b> (<i>move</i>) <span class="math">(D, c)</span> es el conjunto de estados a los que se llega con <span class="math">c</span> desde algún estado de <span class="math">D</span>, y la <b>cerradura</b> <span class="math">\varepsilon</span> (<i><span class="math">\varepsilon</span>-closure</i>) de un conjunto es todo lo que se alcanza solo con <span class="math">\varepsilon</span>. El estado inicial es la cerradura de <span class="math">\{q_0\}</span>, y de cada conjunto nuevo <span class="math">D</span> y cada carácter <span class="math">c</span> sale el conjunto cerradura$(\text{mover}(D, c))$. Se numera cada conjunto distinto y se repite hasta que no aparezcan nuevos.</p></div><figure class="fig fig-esquema" id="02-diagrama-3"><div class="lienzo"><svg viewBox="0 0 900 544" style="min-width:760px" role="img" aria-label="La construcción de subconjuntos. Arriba a la izquierda, el AFN de Thompson de tres patrones, RESTA igual a guion, FLECHA igual a guion mayor que, y ENTERO igual a uno o más dígitos, con diez estados de q0 a q9. A la derecha, la tabla de la construcción: el estado inicial D0 es el cierre vacío de q0, es decir los estados q0, q1, q3, q6 y q7; con el guion se llega a D1, que acepta RESTA; con un dígito a D2, que acepta ENTERO; desde D1 con el signo mayor que se llega a D3, que acepta FLECHA; desde D2 con un dígito se vuelve a D2. Abajo, el AFD resultante, con cuatro estados.">
+<defs><marker id="c2d3-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="18" class="t t-xs t-b k-red" text-anchor="start">DEL AFN AL AFD: LA CONSTRUCCIÓN DE SUBCONJUNTOS</text>
+<text x="14" y="40" class="t t-b t-s" text-anchor="start">El AFN de Thompson (10 estados)</text>
+<g transform="translate(10 44)"><defs><marker id="c2d3-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs><path d="M57.8 106.8Q91.2 80.6 124.6 54.5" style="fill:none;stroke:var(--muted);stroke-width:1.2;stroke-dasharray:4 3;" marker-end="url(#c2d3-g)"><title>ε</title></path><text x="91.2" y="77.6" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">ε<title>ε</title></text><path d="M61.0 116.0Q91.0 116.0 121.0 116.0" style="fill:none;stroke:var(--muted);stroke-width:1.2;stroke-dasharray:4 3;" marker-end="url(#c2d3-g)"><title>ε</title></path><text x="91.0" y="113.0" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">ε<title>ε</title></text><path d="M57.8 125.2Q91.2 151.4 124.6 177.5" style="fill:none;stroke:var(--muted);stroke-width:1.2;stroke-dasharray:4 3;" marker-end="url(#c2d3-g)"><title>ε</title></path><text x="91.2" y="148.4" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">ε<title>ε</title></text><path d="M153.0 44.0Q183.0 44.0 213.0 44.0" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d3-g)"><title>-</title></path><text x="183.0" y="41.0" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">-<title>-</title></text><path d="M153.0 116.0Q183.0 116.0 213.0 116.0" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d3-g)"><title>-</title></path><text x="183.0" y="113.0" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">-<title>-</title></text><path d="M244.0 110.5Q275.1 98.4 306.2 86.2" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d3-g)"><title>&gt;</title></path><text x="275.1" y="95.4" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">&gt;<title>&gt;</title></text><path d="M153.0 188.0Q183.0 188.0 213.0 188.0" style="fill:none;stroke:var(--muted);stroke-width:1.2;stroke-dasharray:4 3;" marker-end="url(#c2d3-g)"><title>ε</title></path><text x="183.0" y="185.0" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">ε<title>ε</title></text><path d="M244.0 182.5Q280.9 185.3 306.2 158.2" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d3-g)"><title>0-9</title></path><text x="278.0" y="174.8" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">0-9<title>0-9</title></text><path d="M308.0 157.5Q293.0 210.6 245.8 181.8" style="fill:none;stroke:var(--muted);stroke-width:1.2;stroke-dasharray:4 3;" marker-end="url(#c2d3-g)"><title>ε</title></path><text x="284.9" y="187.1" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">ε<title>ε</title></text><path d="M336.0 146.5Q367.1 134.4 398.2 122.2" style="fill:none;stroke:var(--muted);stroke-width:1.2;stroke-dasharray:4 3;" marker-end="url(#c2d3-g)"><title>ε</title></path><text x="367.1" y="131.4" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">ε<title>ε</title></text><circle cx="46" cy="116" r="15" style="fill:var(--card);stroke:var(--muted);stroke-width:1.4"/><text x="46" y="120" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">q0</text><circle cx="138" cy="44" r="15" style="fill:var(--card);stroke:var(--muted);stroke-width:1.4"/><text x="138" y="48" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">q1</text><circle cx="230" cy="44" r="15" style="fill:var(--good-soft);stroke:var(--good);stroke-width:1.4"/><circle cx="230" cy="44" r="11" style="fill:none;stroke:var(--good);stroke-width:1.2"/><text x="230" y="48" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">q2</text><text x="230" y="72" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">RESTA</text><circle cx="138" cy="116" r="15" style="fill:var(--card);stroke:var(--muted);stroke-width:1.4"/><text x="138" y="120" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">q3</text><circle cx="230" cy="116" r="15" style="fill:var(--card);stroke:var(--muted);stroke-width:1.4"/><text x="230" y="120" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">q4</text><circle cx="322" cy="80" r="15" style="fill:var(--good-soft);stroke:var(--good);stroke-width:1.4"/><circle cx="322" cy="80" r="11" style="fill:none;stroke:var(--good);stroke-width:1.2"/><text x="322" y="84" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">q5</text><text x="322" y="108" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">FLECHA</text><circle cx="138" cy="188" r="15" style="fill:var(--card);stroke:var(--muted);stroke-width:1.4"/><text x="138" y="192" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">q6</text><circle cx="230" cy="188" r="15" style="fill:var(--card);stroke:var(--muted);stroke-width:1.4"/><text x="230" y="192" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">q7</text><circle cx="322" cy="152" r="15" style="fill:var(--card);stroke:var(--muted);stroke-width:1.4"/><text x="322" y="156" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">q8</text><circle cx="414" cy="116" r="15" style="fill:var(--good-soft);stroke:var(--good);stroke-width:1.4"/><circle cx="414" cy="116" r="11" style="fill:none;stroke:var(--good);stroke-width:1.2"/><text x="414" y="120" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">q9</text><text x="414" y="144" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">ENTERO</text><path d="M9 116L29 116" style="fill:none;stroke:var(--muted);stroke-width:1.4" marker-end="url(#c2d3-g)"/></g>
+<text x="490" y="40" class="t t-b t-s" text-anchor="start">La tabla de subconjuntos</text>
+<rect x="490" y="48" width="96" height="24" rx="0" class="c-red"/>
+<text x="495" y="64" class="t t-b t-s" text-anchor="start">estado</text>
+<rect x="586" y="48" width="146" height="24" rx="0" class="c-red"/>
+<text x="591" y="64" class="t t-b t-s" text-anchor="start">subconjunto del AFN</text>
+<rect x="732" y="48" width="54" height="24" rx="0" class="c-red"/>
+<text x="737" y="64" class="t t-b t-s" text-anchor="start">con «-»</text>
+<rect x="786" y="48" width="50" height="24" rx="0" class="c-red"/>
+<text x="791" y="64" class="t t-b t-s" text-anchor="start">con «&gt;»</text>
+<rect x="836" y="48" width="54" height="24" rx="0" class="c-red"/>
+<text x="841" y="64" class="t t-b t-s" text-anchor="start">con 0-9</text>
+<rect x="490" y="72" width="96" height="30" rx="0" class="caja"/>
+<text x="495" y="91" class="t t-mono" text-anchor="start" style="font-size:11px">D0</text>
+<rect x="586" y="72" width="146" height="30" rx="0" class="caja"/>
+<text x="591" y="91" class="t t-mono" text-anchor="start" style="font-size:11px">{q0, q1, q3, q6, q7}</text>
+<rect x="732" y="72" width="54" height="30" rx="0" class="caja"/>
+<text x="737" y="91" class="t t-mono" text-anchor="start" style="font-size:11px">D1</text>
+<rect x="786" y="72" width="50" height="30" rx="0" class="caja"/>
+<text x="791" y="91" class="t t-mono" text-anchor="start" style="font-size:11px">·</text>
+<rect x="836" y="72" width="54" height="30" rx="0" class="caja"/>
+<text x="841" y="91" class="t t-mono" text-anchor="start" style="font-size:11px">D2</text>
+<rect x="490" y="102" width="96" height="30" rx="0" class="c-enl"/>
+<text x="495" y="121" class="t t-mono" text-anchor="start" style="font-size:11px">D1 · RESTA</text>
+<rect x="586" y="102" width="146" height="30" rx="0" class="caja"/>
+<text x="591" y="121" class="t t-mono" text-anchor="start" style="font-size:11px">{q2, q4}</text>
+<rect x="732" y="102" width="54" height="30" rx="0" class="caja"/>
+<text x="737" y="121" class="t t-mono" text-anchor="start" style="font-size:11px">·</text>
+<rect x="786" y="102" width="50" height="30" rx="0" class="caja"/>
+<text x="791" y="121" class="t t-mono" text-anchor="start" style="font-size:11px">D3</text>
+<rect x="836" y="102" width="54" height="30" rx="0" class="caja"/>
+<text x="841" y="121" class="t t-mono" text-anchor="start" style="font-size:11px">·</text>
+<rect x="490" y="132" width="96" height="30" rx="0" class="c-enl"/>
+<text x="495" y="151" class="t t-mono" text-anchor="start" style="font-size:11px">D2 · ENTERO</text>
+<rect x="586" y="132" width="146" height="30" rx="0" class="caja"/>
+<text x="591" y="151" class="t t-mono" text-anchor="start" style="font-size:11px">{q7, q8, q9}</text>
+<rect x="732" y="132" width="54" height="30" rx="0" class="caja"/>
+<text x="737" y="151" class="t t-mono" text-anchor="start" style="font-size:11px">·</text>
+<rect x="786" y="132" width="50" height="30" rx="0" class="caja"/>
+<text x="791" y="151" class="t t-mono" text-anchor="start" style="font-size:11px">·</text>
+<rect x="836" y="132" width="54" height="30" rx="0" class="caja"/>
+<text x="841" y="151" class="t t-mono" text-anchor="start" style="font-size:11px">D2</text>
+<rect x="490" y="162" width="96" height="30" rx="0" class="c-enl"/>
+<text x="495" y="181" class="t t-mono" text-anchor="start" style="font-size:11px">D3 · FLECHA</text>
+<rect x="586" y="162" width="146" height="30" rx="0" class="caja"/>
+<text x="591" y="181" class="t t-mono" text-anchor="start" style="font-size:11px">{q5}</text>
+<rect x="732" y="162" width="54" height="30" rx="0" class="caja"/>
+<text x="737" y="181" class="t t-mono" text-anchor="start" style="font-size:11px">·</text>
+<rect x="786" y="162" width="50" height="30" rx="0" class="caja"/>
+<text x="791" y="181" class="t t-mono" text-anchor="start" style="font-size:11px">·</text>
+<rect x="836" y="162" width="54" height="30" rx="0" class="caja"/>
+<text x="841" y="181" class="t t-mono" text-anchor="start" style="font-size:11px">·</text>
+<text x="490" y="212" class="t t-s t-m" text-anchor="start">D0 = cierre-ε({q0}); cada celda es</text>
+<text x="490" y="228" class="t t-s t-m" text-anchor="start">cierre-ε(mover(D, símbolo)). Los conjuntos</text>
+<text x="490" y="244" class="t t-s t-m" text-anchor="start">nuevos se numeran; el que contiene un</text>
+<text x="490" y="260" class="t t-s t-m" text-anchor="start">estado de aceptación acepta ese token.</text>
+<text x="14" y="312" class="t t-b t-s" text-anchor="start">El AFD (4 estados), el que se programa</text>
+<g transform="translate(10 318)"><defs><marker id="c2d3-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs><path d="M59.5 85.5Q95.1 68.4 130.7 51.4" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d3-h)"><title>-</title></path><text x="95.1" y="65.4" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">-<title>-</title></text><path d="M59.5 98.5Q95.1 115.6 130.7 132.6" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d3-h)"><title>0-9</title></path><text x="95.1" y="112.6" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">0-9<title>0-9</title></text><path d="M159.5 50.5Q195.1 67.6 230.7 84.6" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d3-h)"><title>&gt;</title></path><text x="195.1" y="64.6" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">&gt;<title>&gt;</title></text><path d="M138 127C124 101 168 101 154 127" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d3-h)"><title>0-9</title></path><text x="146.0" y="102.0" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">0-9<title>0-9</title></text><circle cx="46" cy="92" r="15" style="fill:var(--card);stroke:var(--muted);stroke-width:1.4"/><text x="46" y="96" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">D0</text><circle cx="146" cy="44" r="15" style="fill:var(--good-soft);stroke:var(--good);stroke-width:1.4"/><circle cx="146" cy="44" r="11" style="fill:none;stroke:var(--good);stroke-width:1.2"/><text x="146" y="48" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">D1</text><text x="146" y="72" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">RESTA</text><circle cx="146" cy="140" r="15" style="fill:var(--good-soft);stroke:var(--good);stroke-width:1.4"/><circle cx="146" cy="140" r="11" style="fill:none;stroke:var(--good);stroke-width:1.2"/><text x="146" y="144" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">D2</text><text x="146" y="168" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">ENTERO</text><circle cx="246" cy="92" r="15" style="fill:var(--good-soft);stroke:var(--good);stroke-width:1.4"/><circle cx="246" cy="92" r="11" style="fill:none;stroke:var(--good);stroke-width:1.2"/><text x="246" y="96" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">D3</text><text x="246" y="120" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">FLECHA</text><path d="M9 92L29 92" style="fill:none;stroke:var(--muted);stroke-width:1.4" marker-end="url(#c2d3-h)"/></g>
+<text x="14" y="532" class="t t-s t-m" text-anchor="start">Los círculos dobles son estados de aceptación; en verde, con el nombre del token que reconocen.</text>
+</svg></div><figcaption><b>De AFN a AFD.</b> El AFN de Thompson de tres patrones (<code>RESTA = "-"</code>, <code>FLECHA = "-&gt;"</code> y <code>ENTERO = [0-9]+</code>, 10 estados), la tabla de subconjuntos y el AFD de 4 estados que resulta. <span class="math">D_0 = \{q_0, q_1, q_3, q_6, q_7\}</span>; con <code>-</code> se llega a <span class="math">D_1</span>, que acepta <code>RESTA</code> porque contiene <span class="math">q_2</span>; con <code>&gt;</code> desde <span class="math">D_1</span>, a <span class="math">D_3 = \{q_5\}</span>, que acepta <code>FLECHA</code>.</figcaption></figure><div class="prose"><p>Dos detalles de implementación importan más de lo que parece. El primero es que los caracteres no se tratan uno por uno: se agrupan en <b>clases de caracteres</b> (<i>character classes</i>) que se comportan igual en todos los patrones. En el léxico de Ceiba los 128 caracteres ASCII (<i>American Standard Code for Information Interchange</i>), más las letras con tilde, caen en 41 clases (los dígitos juntos, las letras minúsculas juntas, cada símbolo con significado propio…), y la tabla tiene 41 columnas, no cientos. El segundo es la <b>prioridad</b>: cuando un conjunto contiene estados finales de más de un patrón, el estado del AFD acepta el patrón <b>que aparece primero en la lista</b>. Esa es la regla que decide que <code>if</code> sea una palabra reservada y no un nombre cuando ambos patrones lo aceptan.</p></div><div class="enunciado enunciado-teorema" id="c2-teo-subconjuntos"><p class="enunciado-t"><b>Teorema 2.3</b> <span class="nombre">(corrección de la construcción de subconjuntos con prioridad)</span></p><p>Sea <span class="math">A</span> el AFN de <span class="math">p</span> patrones <span class="math">P_1, \dots, P_p</span> unidos por un inicial global y sea <span class="math">B</span> el AFD que construye el algoritmo, con prioridad al patrón de menor índice. Para toda cadena <span class="math">w</span>: <span class="math">B</span> llega, leyendo <span class="math">w</span>, a un estado que acepta el patrón <span class="math">k</span> si y solo si <span class="math">w \in L(P_k)</span> y <span class="math">w \notin L(P_j)</span> para todo <span class="math">j &lt; k</span>.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c2-teo-subconjuntos">Teorema 2.3</a></summary><p><b>Afirmación</b>: tras leer <span class="math">w</span> desde el inicial, el estado de <span class="math">B</span> es el conjunto <span class="math">S(w)</span> de <b>todos</b> los estados de <span class="math">A</span> que se alcanzan desde <span class="math">q_0</span> con la etiqueta <span class="math">w</span> (mezclando <span class="math">\varepsilon</span>). Por inducción sobre <span class="math">|w|</span>. Para <span class="math">w = \varepsilon</span>, <span class="math">S(\varepsilon)</span> es la cerradura <span class="math">\varepsilon</span> de <span class="math">\{q_0\}</span>, el inicial de <span class="math">B</span>. Si es cierto para <span class="math">w</span>, un estado de <span class="math">A</span> se alcanza con <span class="math">wc</span> si y solo si es alcanzable por <span class="math">\varepsilon</span> desde un estado <span class="math">q</span> con una transición <span class="math">c</span> desde otro <span class="math">q' \in S(w)</span>, que es la cerradura de <span class="math">\text{mover}(S(w), c)</span>, la definición del paso. Con la afirmación, <span class="math">w \in L(P_k)</span> si y solo si <span class="math">S(w)</span> contiene el estado final de <span class="math">P_k</span>, y el AFD acepta con el índice mínimo de los finales contenidos, que es el pedido. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>El precio de esta construcción es el único peligro del capítulo: un AFN de <span class="math">n</span> estados puede dar un AFD de hasta <span class="math">2^n</span>. No es un detalle teórico. La expresión «el <span class="math">n</span>-ésimo carácter desde el final es <code>a</code>», <code>(a|b)* a (a|b)^{n-1}</code>, tiene un AFN de <span class="math">5n + 5</span> estados y el AFD mínimo de <span class="math">2^n</span>: para <span class="math">n = 2, 3, 4, 5</span> salen 4, 8, 16 y 32 estados. Los léxicos de los lenguajes reales no tienen esa forma, y el de Ceiba pasa de 73 a 35 estados, no a miles; pero es una buena razón para que los generadores midan.</p></div></section>
+<section><h2>Minimización de Hopcroft y la tabla de transiciones</h2><div class="prose"><p>El AFD de subconjuntos suele tener estados repetidos. En el ejemplo del diagrama anterior no hay ninguno, pero en <code>SIMBOLO = "&lt;" | "&lt;=" | "&gt;" | "&gt;="</code> sí: los estados que aceptan después de un carácter, y los que aceptan después de dos, se comportan igual entre sí. Dos estados <b>equivalentes</b> (<i>equivalent states</i>) son los que, desde ellos, el autómata acepta exactamente las mismas cadenas. Fundirlos no cambia el lenguaje y deja el AFD más pequeño; el algoritmo de <b>Hopcroft</b> (1971) lo hace sin mirar pares de estados uno por uno.</p></div><figure class="fig fig-comparacion" id="02-diagrama-4"><div class="lienzo"><svg viewBox="0 0 900 450" style="min-width:760px" role="img" aria-label="La minimización de Hopcroft. A la izquierda, el AFD de cuatro comparaciones, menor, menor o igual, mayor y mayor o igual, bajo el mismo nombre SIMBOLO: cinco estados D0 a D4. Al centro, los tres pasos de Hopcroft: la partición inicial separa el inicio D0 y el estado muerto de los estados de aceptación; la clase menor que separa el inicio del estado muerto; la clase igual separa D1 y D2, que aceptan después de un solo carácter, de D3 y D4, que aceptan después de dos. A la derecha, el AFD mínimo de tres estados.">
+<defs><marker id="c2d4-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="18" class="t t-xs t-b k-red" text-anchor="start">MINIMIZAR EL AFD: HOPCROFT FUNDE LOS ESTADOS QUE NO SE DISTINGUEN</text>
+<text x="14" y="42" class="t t-b t-s" text-anchor="start">AFD de SIMBOLO = "&lt;" | "&lt;=" | "&gt;" | "&gt;=" (5 estados)</text>
+<g transform="translate(10 46)"><defs><marker id="c2d4-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs><path d="M60.0 74.5Q91.1 62.4 122.2 50.2" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d4-g)"><title>&lt;</title></path><text x="91.1" y="59.4" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">&lt;<title>&lt;</title></text><path d="M60.0 85.5Q91.1 97.6 122.2 109.8" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d4-g)"><title>&gt;</title></path><text x="91.1" y="94.6" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">&gt;<title>&gt;</title></text><path d="M153.0 44.0Q183.0 44.0 213.0 44.0" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d4-g)"><title>=</title></path><text x="183.0" y="41.0" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">=<title>=</title></text><path d="M153.0 116.0Q183.0 116.0 213.0 116.0" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d4-g)"><title>=</title></path><text x="183.0" y="113.0" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">=<title>=</title></text><circle cx="46" cy="80" r="15" style="fill:var(--card);stroke:var(--muted);stroke-width:1.4"/><text x="46" y="84" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">D0</text><circle cx="138" cy="44" r="15" style="fill:var(--good-soft);stroke:var(--good);stroke-width:1.4"/><circle cx="138" cy="44" r="11" style="fill:none;stroke:var(--good);stroke-width:1.2"/><text x="138" y="48" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">D1</text><text x="138" y="72" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">SIMBOLO</text><circle cx="138" cy="116" r="15" style="fill:var(--good-soft);stroke:var(--good);stroke-width:1.4"/><circle cx="138" cy="116" r="11" style="fill:none;stroke:var(--good);stroke-width:1.2"/><text x="138" y="120" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">D2</text><text x="138" y="144" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">SIMBOLO</text><circle cx="230" cy="44" r="15" style="fill:var(--good-soft);stroke:var(--good);stroke-width:1.4"/><circle cx="230" cy="44" r="11" style="fill:none;stroke:var(--good);stroke-width:1.2"/><text x="230" y="48" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">D3</text><text x="230" y="72" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">SIMBOLO</text><circle cx="230" cy="116" r="15" style="fill:var(--good-soft);stroke:var(--good);stroke-width:1.4"/><circle cx="230" cy="116" r="11" style="fill:none;stroke:var(--good);stroke-width:1.2"/><text x="230" y="120" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">D4</text><text x="230" y="144" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">SIMBOLO</text><path d="M9 80L29 80" style="fill:none;stroke:var(--muted);stroke-width:1.4" marker-end="url(#c2d4-g)"/></g>
+<text x="500" y="42" class="t t-b t-s" text-anchor="start">AFD mínimo (3 estados)</text>
+<g transform="translate(500 46)"><defs><marker id="c2d4-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs><path d="M61.0 44.0Q91.0 44.0 121.0 44.0" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d4-h)"><title>&lt;&gt;</title></path><text x="91.0" y="41.0" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">&lt;&gt;<title>&lt;&gt;</title></text><path d="M153.0 44.0Q183.0 44.0 213.0 44.0" style="fill:none;stroke:var(--muted);stroke-width:1.2;" marker-end="url(#c2d4-h)"><title>=</title></path><text x="183.0" y="41.0" text-anchor="middle" style="font:11px var(--f-mono),monospace;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">=<title>=</title></text><circle cx="46" cy="44" r="15" style="fill:var(--card);stroke:var(--muted);stroke-width:1.4"/><text x="46" y="48" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">M0</text><circle cx="138" cy="44" r="15" style="fill:var(--good-soft);stroke:var(--good);stroke-width:1.4"/><circle cx="138" cy="44" r="11" style="fill:none;stroke:var(--good);stroke-width:1.2"/><text x="138" y="48" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">M1</text><text x="138" y="72" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">SIMBOLO</text><circle cx="230" cy="44" r="15" style="fill:var(--good-soft);stroke:var(--good);stroke-width:1.4"/><circle cx="230" cy="44" r="11" style="fill:none;stroke:var(--good);stroke-width:1.2"/><text x="230" y="48" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">M2</text><text x="230" y="72" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">SIMBOLO</text><path d="M9 44L29 44" style="fill:none;stroke:var(--muted);stroke-width:1.4" marker-end="url(#c2d4-h)"/></g>
+<text x="14" y="236" class="t t-xs t-b k-red" text-anchor="start">LOS TRES PASOS: LA PARTICIÓN SE REFINA HASTA QUE NINGUNA CLASE SE PUEDE DIVIDIR</text>
+<rect x="10" y="246" width="130" height="26" rx="0" class="c-red"/>
+<text x="18" y="263" class="t t-b t-s" text-anchor="start">paso</text>
+<rect x="140" y="246" width="340" height="26" rx="0" class="c-red"/>
+<text x="148" y="263" class="t t-b t-s" text-anchor="start">partición</text>
+<rect x="480" y="246" width="410" height="26" rx="0" class="c-red"/>
+<text x="488" y="263" class="t t-b t-s" text-anchor="start">por qué</text>
+<rect x="10" y="272" width="130" height="34" rx="0" class="caja"/>
+<text x="18" y="294" class="t t-b t-s" text-anchor="start">inicial</text>
+<rect x="140" y="272" width="340" height="34" rx="0" class="caja"/>
+<text x="148" y="294" class="t t-mono" text-anchor="start" style="font-size:12px">{D0, ∅}   {D1, D2, D3, D4}</text>
+<rect x="480" y="272" width="410" height="34" rx="0" class="caja"/>
+<text x="488" y="294" class="t t-s" text-anchor="start">se separa lo que acepta de lo que no (∅ es el estado muerto)</text>
+<rect x="10" y="306" width="130" height="34" rx="0" class="caja"/>
+<text x="18" y="328" class="t t-b t-s" text-anchor="start">divide por «&lt;»</text>
+<rect x="140" y="306" width="340" height="34" rx="0" class="caja"/>
+<text x="148" y="328" class="t t-mono" text-anchor="start" style="font-size:12px">{D0}   {∅}   {D1, D2, D3, D4}</text>
+<rect x="480" y="306" width="410" height="34" rx="0" class="caja"/>
+<text x="488" y="328" class="t t-s" text-anchor="start">con «&lt;», D0 va a un estado de aceptación y ∅ va a ∅: no se parecen</text>
+<rect x="10" y="340" width="130" height="34" rx="0" class="caja"/>
+<text x="18" y="362" class="t t-b t-s" text-anchor="start">divide por «=»</text>
+<rect x="140" y="340" width="340" height="34" rx="0" class="caja"/>
+<text x="148" y="362" class="t t-mono" text-anchor="start" style="font-size:12px">{D0}   {∅}   {D1, D2}   {D3, D4}</text>
+<rect x="480" y="340" width="410" height="34" rx="0" class="caja"/>
+<text x="488" y="362" class="t t-s" text-anchor="start">con «=», D1 y D2 pasan a aceptar y D3 y D4 caen en ∅</text>
+<rect x="10" y="374" width="130" height="34" rx="0" class="c-enl"/>
+<text x="18" y="396" class="t t-b t-s" text-anchor="start">resultado</text>
+<rect x="140" y="374" width="340" height="34" rx="0" class="c-enl"/>
+<text x="148" y="396" class="t t-mono" text-anchor="start" style="font-size:12px">M0 = {D0}   M1 = {D1, D2}   M2 = {D3, D4}</text>
+<rect x="480" y="374" width="410" height="34" rx="0" class="c-enl"/>
+<text x="488" y="396" class="t t-s" text-anchor="start">ninguna clase se divide más: son los 3 estados del AFD mínimo</text>
+<text x="14" y="432" class="t t-s t-m" text-anchor="start">Se procesa una clase a la vez, y de cada división solo se vuelve a mirar la parte más pequeña: por eso el costo es O(k n log n), con n estados y k clases de caracteres.</text>
+</svg></div><figcaption><b>Hopcroft en acción.</b> A la izquierda el AFD de las cuatro comparaciones, bajo el mismo nombre <code>SIMBOLO</code>: 5 estados. A la derecha el mínimo, de 3. Abajo, la partición que va quedando: primero se separa lo que acepta de lo que no; luego <code>&lt;</code> separa el inicio del estado muerto <span class="math">\varnothing</span>; luego <code>=</code> separa los estados que aceptan después de un carácter de los que aceptan después de dos.</figcaption></figure><div class="prose"><p>El algoritmo mantiene una <b>partición</b> (<i>partition</i>) de los estados en bloques y una lista de trabajo <span class="math">W</span>. Empieza con los estados que aceptan (separados por token) y los que no. Toma un bloque <span class="math">A</span> de <span class="math">W</span> y un carácter <span class="math">c</span>, y para cada bloque <span class="math">Y</span> de la partición separa los estados de <span class="math">Y</span> cuya transición con <span class="math">c</span> cae en <span class="math">A</span> de los que no. Si <span class="math">Y</span> se divide en <span class="math">Y_1</span> y <span class="math">Y_2</span> y <span class="math">Y</span> estaba en <span class="math">W</span>, se reemplaza por los dos; si no, se agrega el <b>más pequeño</b>. Termina cuando <span class="math">W</span> está vacío, y cada bloque es un estado del mínimo. Para que las transiciones estén completas se agrega un <b>estado muerto</b> <span class="math">\varnothing</span> (<i>sink state</i>) al que van las que faltan.</p></div><div class="enunciado enunciado-teorema" id="c2-teo-hopcroft"><p class="enunciado-t"><b>Teorema 2.4</b> <span class="nombre">(corrección y costo de Hopcroft)</span></p><p>El algoritmo termina con la partición de los estados en clases de equivalencia, y para un AFD de <span class="math">n</span> estados sobre <span class="math">k</span> clases de caracteres cuesta <span class="math">O(k\,n \log n)</span>.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c2-teo-hopcroft">Teorema 2.4</a></summary><p><b>Invariante 1: dos estados equivalentes nunca se separan.</b> Inicialmente solo se separan estados que aceptan distinto token o que no aceptan, que no son equivalentes. Una división por <span class="math">(A, c)</span> separa <span class="math">p</span> de <span class="math">q</span> solo si uno va a <span class="math">A</span> con <span class="math">c</span> y el otro no; por inducción <span class="math">A</span> es unión de clases de equivalencia, luego <span class="math">\delta(p, c)</span> y <span class="math">\delta(q, c)</span> no son equivalentes, y <span class="math">p</span> y <span class="math">q</span> tampoco. <b>Invariante 2: lo que se omite de <span class="math">W</span> no se pierde.</b> Si <span class="math">Y</span> no está en <span class="math">W</span>, es porque ya está estable respecto de <span class="math">Y</span>: para todo <span class="math">c</span> y todo bloque <span class="math">Z</span>, los estados de <span class="math">Z</span> van todos a <span class="math">Y</span> o ninguno. Al dividir <span class="math">Y</span> en <span class="math">Y_1 \cup Y_2</span> basta procesar <span class="math">Y_1</span>, el más pequeño: si un bloque <span class="math">Z</span> es estable respecto de <span class="math">Y</span> y de <span class="math">Y_1</span>, también lo es respecto de <span class="math">Y_2 = Y \setminus Y_1</span>, porque ir a <span class="math">Y_2</span> es ir a <span class="math">Y</span> y no ir a <span class="math">Y_1</span>. <b>Terminación y resultado.</b> Cada paso con división aumenta el número de bloques, acotado por <span class="math">n + 1</span>. Al terminar todos los bloques son estables respecto de todos los bloques y caracteres: dos estados del mismo bloque aceptan el mismo token y van, con cada carácter, a un mismo bloque. Entonces «ser del mismo bloque» es una relación que respeta la aceptación y las transiciones, y por inducción sobre la longitud de la cadena, los dos estados aceptan lo mismo. Con el invariante 1, los bloques son exactamente las clases. <b>Costo.</b> Un estado <span class="math">q</span> entra a <span class="math">W</span> con un bloque a lo más una vez por cada vez que el bloque que lo contiene se reduce a la mitad o menos (solo se agrega el más pequeño), es decir, <span class="math">O(\log n)</span> veces, y cada entrada cuesta lo que tarda recorrer las transiciones que llegan a él, una por clase de carácter. En total <span class="math">O(k\,n \log n)</span>. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>Para el léxico completo de Ceiba, de los 35 estados quedan 17, y la tabla <span class="math">17 \times 41</span> es el código: una matriz de enteros y un bucle de cuatro líneas. El AFD sin minimizar, de 35 filas, reconoce el mismo lenguaje con el doble de memoria.</p></div><div class="lab" id="02-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Escribe los patrones de los tokens de Ceiba y mira el AFN, el AFD y el AFD mínimo que resultan</h3></div><p class="hint">Elige un ejemplo del menú (la mini Ceiba, las cuatro comparaciones, <code>(a|b)*abb</code>, <code>IF</code> frente a <code>NOMBRE</code> o los ocho patrones completos de ceibac) o escribe los tuyos, una línea por patrón. Cambia entre las cuatro vistas: el AFN de Thompson, el AFD de subconjuntos, el mínimo y la tabla de transiciones; los contadores dicen cuántos estados tiene cada uno. Escribe una cadena de prueba y mira qué token acepta. En el ejemplo de <code>IF</code>, sube la línea <code>NOMBRE</code> por encima de <code>IF</code> y mira qué token acepta <code>if</code>.</p><style>
+[id="02-lab-1"] .l21-g{font:500 .85rem/1.5 var(--f-mono);width:100%;box-sizing:border-box;min-height:9rem;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);resize:vertical}
+[id="02-lab-1"] .l21-e{font:500 .95rem var(--f-mono);padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);width:100%;min-width:0;box-sizing:border-box}
+[id="02-lab-1"] .l21-lienzo{overflow:auto;max-height:560px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px}
+[id="02-lab-1"] .l21-lienzo svg{display:block}
+[id="02-lab-1"] .l21-tit{font:700 .72rem var(--f-display);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+[id="02-lab-1"] .l21-cuenta{display:flex;flex-wrap:wrap;gap:8px}
+[id="02-lab-1"] .l21-cuenta span{border:1px solid var(--line);border-radius:8px;padding:4px 10px;background:var(--card);font:600 .85rem var(--f-mono)}
+[id="02-lab-1"] .l21-cuenta span.on{border-color:var(--accent);background:var(--accent-soft)}
+[id="02-lab-1"] table.l21-t{border-collapse:collapse;font:500 .8rem var(--f-mono)}
+[id="02-lab-1"] table.l21-t th,[id="02-lab-1"] table.l21-t td{border:1px solid var(--line);padding:3px 8px;text-align:center;white-space:nowrap}
+[id="02-lab-1"] table.l21-t th{background:var(--paper)}
+[id="02-lab-1"] table.l21-t td.acc{background:var(--good-soft);font-weight:700}
+[id="02-lab-1"] table.l21-t td.vacio{color:var(--muted)}
+</style>
+<div class="opciones">
+  <label>Patrones de partida
+    <select id="l21-pre" aria-label="Elegir un conjunto de patrones de partida"></select>
+  </label>
+  <label>Qué dibujar
+    <select id="l21-ver" aria-label="Elegir el autómata que se dibuja">
+      <option value="afn">AFN de Thompson</option>
+      <option value="afd">AFD de la construcción de subconjuntos</option>
+      <option value="min" selected>AFD mínimo (Hopcroft)</option>
+      <option value="tabla">Tabla de transiciones del AFD mínimo</option>
+    </select>
+  </label>
+</div>
+<div class="l21-tit">Los patrones: NOMBRE = expresión regular, uno por línea (si dos aceptan el mismo texto, gana el de arriba)</div>
+<textarea class="l21-g" id="l21-g" spellcheck="false" aria-label="Patrones de las fichas, uno por línea"></textarea>
+<div class="l21-cuenta" id="l21-n" aria-label="Número de estados de cada autómata"></div>
+<div class="l21-lienzo" id="l21-v"></div>
+<label>Prueba una cadena
+  <input class="l21-e" id="l21-e" type="text" value="->x" autocomplete="off" spellcheck="false" aria-label="Cadena para probar en el autómata">
+</label>
+<div class="readout texto" id="l21-out" aria-live="polite"><span></span></div>
+<p class="hint">Sintaxis: <code>ab</code> concatena, <code>a|b</code> elige, <code>a*</code> <code>a+</code> <code>a?</code> repiten, <code>( )</code> agrupa, <code>[a-z_]</code> y <code>[^\n]</code> son clases, <code>"-&gt;"</code> es texto literal, <code>\d</code> es un dígito y <code>\n</code> un salto de línea. Los espacios entre piezas se ignoran. Prueba «un solo SIMBOLO» frente a «mini Ceiba»: con un nombre por símbolo el AFD mínimo no puede fundir los estados que aceptan fichas distintas; con un solo nombre sí, y la diferencia es el trabajo de Hopcroft. En «if frente a NOMBRE» sube la línea <code>NOMBRE</code> por encima de <code>IF</code> y prueba <code>if</code>.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Construye un AFN, un AFD y un mínimo con una biblioteca de Python</h3></div><p>Vas a pasarle a <code>automata-lib</code> la expresión <code>(a|b)*abb</code> y a contar los estados de cada autómata. Necesitas Python 3.8 o más reciente; el entorno virtual aísla la instalación. En Debian y Ubuntu, si <code>venv</code> falla, instala antes <code>python3-venv</code> (<code>sudo apt install python3-venv</code>).</p><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>mkdir lexico</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cd lexico</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m venv entorno</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>entorno\Scripts\python -m pip install automata-lib==9.2.0</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>mkdir lexico</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cd lexico</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 -m venv entorno</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>entorno/bin/python -m pip install automata-lib==9.2.0</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>Guarda este programa como <code>afd.py</code>:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">from automata.fa.nfa import NFA</span>
+<span class="ln">from automata.fa.dfa import DFA</span>
+<span class="ln"></span>
+<span class="ln">regex = "(a|b)*abb"</span>
+<span class="ln">afn = NFA.from_regex(regex)</span>
+<span class="ln">afd = DFA.from_nfa(afn, minify=False)</span>
+<span class="ln">minimo = afd.minify()</span>
+<span class="ln">print("expresion:", regex)</span>
+<span class="ln">print("AFN:", len(afn.states), "estados")</span>
+<span class="ln">print("AFD:", len(afd.states), "estados")</span>
+<span class="ln">print("AFD minimo:", len(minimo.states), "estados")</span>
+<span class="ln">for cadena in ["abb", "aabb", "abab", "babb", "ab"]:</span>
+<span class="ln">    print(cadena, minimo.accepts_input(cadena))</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="2" style="counter-reset:st 1"><li><span>Corre el programa.</span></li></ol><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>entorno\Scripts\python afd.py</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>entorno/bin/python afd.py</code><button type="button" class="copiar">Copiar</button></div></div></div><p><b>Qué observar:</b> con la versión 9.2.0 salen 12 estados en el AFN, 5 en el AFD de subconjuntos y 4 en el mínimo: son los mismos números que da el laboratorio con ese patrón. Las cadenas <code>abb</code>, <code>aabb</code> y <code>babb</code> se aceptan y <code>abab</code> y <code>ab</code> no. El AFN respeta la cota del teorema de Thompson (la expresión tiene <span class="math">m = 7</span> apariciones y <span class="math">N(r)</span> tiene 11 estados, menos que <span class="math">2m = 14</span>; el estado 12 es el inicial global que la biblioteca y el laboratorio suman), y el paso de 5 a 4 es Hopcroft fundiendo los dos estados que, con <code>a</code>, van al mismo lugar y, con <code>b</code>, a un estado equivalente al otro.</p></div></section>
+<section><h2>La regla del lexema más largo, las palabras reservadas y la prioridad entre patrones</h2><div class="prose"><p>El AFD sabe aceptar una cadena entera, pero un programa no es una cadena: es una cola de lexemas pegados sin separador. En <code>a&lt;=b</code>, ¿el texto es <code>a</code>, <code>&lt;</code> y <code>=b</code>? ¿O <code>a</code>, <code>&lt;=</code> y <code>b</code>? La <b>regla del lexema más largo</b> (<i>longest match</i>, o <i>maximal munch</i>) dice que se toma el prefijo más largo del texto restante que acepte algún patrón. Si hay empate de largo, gana el patrón escrito primero.</p><p>El <b>escáner</b> (<i>scanner</i>) la implementa con una marca. Parte del estado inicial; en cada carácter avanza, y cada vez que llega a un estado de aceptación anota la posición y el token. Cuando no hay transición para el carácter siguiente, emite lo último que anotó y <b>retrocede</b> hasta esa posición, pues los caracteres que leyó de más pertenecen al token siguiente. Si no anotó nada, es un error léxico.</p></div><figure class="fig fig-flujo" id="02-diagrama-5"><div class="lienzo"><svg viewBox="0 0 900 480" style="min-width:760px" role="img" aria-label="El lexema más largo. Arriba, la lectura de la entrada 12.x con cuatro patrones, ENTERO, REAL, PUNTO y NOMBRE: el autómata lee el 1 y el 2 y anota que ENTERO acepta en la posición 2; lee el punto, que no acepta nada todavía, y al leer la x no hay transición, así que emite ENTERO 12 y retrocede un carácter; después reconoce el punto como PUNTO y la x como NOMBRE. Abajo, la prioridad entre patrones: if lo aceptan IF y NOMBRE con el mismo largo y gana el que está primero en la lista, mientras que iff solo lo acepta NOMBRE porque es más largo.">
+<defs><marker id="c2d5-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="18" class="t t-xs t-b k-red" text-anchor="start">EL LEXEMA MÁS LARGO: LEE HASTA QUE NO HAYA TRANSICIÓN Y RETROCEDE AL ÚLTIMO ESTADO DE ACEPTACIÓN</text>
+<text x="14" y="42" class="t t-s t-m" text-anchor="start">Entrada 12.x con ENTERO = [0-9]+, REAL = [0-9]+ "." [0-9]+, PUNTO = "." y NOMBRE = [a-z]+ (AFD mínimo de 6 estados)</text>
+<rect x="10" y="52" width="44" height="26" rx="0" class="c-red"/>
+<text x="16" y="69" class="t t-b t-s" text-anchor="start">paso</text>
+<rect x="54" y="52" width="120" height="26" rx="0" class="c-red"/>
+<text x="60" y="69" class="t t-b t-s" text-anchor="start">el autómata</text>
+<rect x="174" y="52" width="120" height="26" rx="0" class="c-red"/>
+<text x="180" y="69" class="t t-b t-s" text-anchor="start">estado</text>
+<rect x="294" y="52" width="190" height="26" rx="0" class="c-red"/>
+<text x="300" y="69" class="t t-b t-s" text-anchor="start">última aceptación</text>
+<rect x="484" y="52" width="406" height="26" rx="0" class="c-red"/>
+<text x="490" y="69" class="t t-b t-s" text-anchor="start">qué hace</text>
+<rect x="10" y="78" width="44" height="26" rx="0" class="caja"/>
+<text x="16" y="95" class="t t-s" text-anchor="start">1</text>
+<rect x="54" y="78" width="120" height="26" rx="0" class="caja"/>
+<text x="60" y="95" class="t t-mono" text-anchor="start" style="font-size:11px">lee «1»</text>
+<rect x="174" y="78" width="120" height="26" rx="0" class="caja"/>
+<text x="180" y="95" class="t t-mono" text-anchor="start" style="font-size:11px">M0 → M2</text>
+<rect x="294" y="78" width="190" height="26" rx="0" class="caja"/>
+<text x="300" y="95" class="t t-s" text-anchor="start">ENTERO, pos. 1</text>
+<rect x="484" y="78" width="406" height="26" rx="0" class="caja"/>
+<text x="490" y="95" class="t t-s" text-anchor="start">M2 acepta ENTERO: se anota la posición</text>
+<rect x="10" y="104" width="44" height="26" rx="0" class="caja"/>
+<text x="16" y="121" class="t t-s" text-anchor="start">2</text>
+<rect x="54" y="104" width="120" height="26" rx="0" class="caja"/>
+<text x="60" y="121" class="t t-mono" text-anchor="start" style="font-size:11px">lee «2»</text>
+<rect x="174" y="104" width="120" height="26" rx="0" class="caja"/>
+<text x="180" y="121" class="t t-mono" text-anchor="start" style="font-size:11px">M2 → M2</text>
+<rect x="294" y="104" width="190" height="26" rx="0" class="caja"/>
+<text x="300" y="121" class="t t-s" text-anchor="start">ENTERO, pos. 2</text>
+<rect x="484" y="104" width="406" height="26" rx="0" class="caja"/>
+<text x="490" y="121" class="t t-s" text-anchor="start">sigue aceptando: la marca avanza</text>
+<rect x="10" y="130" width="44" height="26" rx="0" class="caja"/>
+<text x="16" y="147" class="t t-s" text-anchor="start">3</text>
+<rect x="54" y="130" width="120" height="26" rx="0" class="caja"/>
+<text x="60" y="147" class="t t-mono" text-anchor="start" style="font-size:11px">lee «.»</text>
+<rect x="174" y="130" width="120" height="26" rx="0" class="caja"/>
+<text x="180" y="147" class="t t-mono" text-anchor="start" style="font-size:11px">M2 → M4</text>
+<rect x="294" y="130" width="190" height="26" rx="0" class="caja"/>
+<text x="300" y="147" class="t t-s" text-anchor="start">ENTERO, pos. 2</text>
+<rect x="484" y="130" width="406" height="26" rx="0" class="caja"/>
+<text x="490" y="147" class="t t-s" text-anchor="start">M4 no acepta (falta un dígito): la marca se queda</text>
+<rect x="10" y="156" width="44" height="26" rx="0" class="c-apl"/>
+<text x="16" y="173" class="t t-s" text-anchor="start">4</text>
+<rect x="54" y="156" width="120" height="26" rx="0" class="c-apl"/>
+<text x="60" y="173" class="t t-mono" text-anchor="start" style="font-size:11px">«x»: sin salida</text>
+<rect x="174" y="156" width="120" height="26" rx="0" class="c-apl"/>
+<text x="180" y="173" class="t t-mono" text-anchor="start" style="font-size:11px">desde M4</text>
+<rect x="294" y="156" width="190" height="26" rx="0" class="c-apl"/>
+<text x="300" y="173" class="t t-s" text-anchor="start">ENTERO, pos. 2</text>
+<rect x="484" y="156" width="406" height="26" rx="0" class="c-apl"/>
+<text x="490" y="173" class="t t-s" text-anchor="start">emite ENTERO «12»; retrocede 1 carácter (el «.»)</text>
+<rect x="10" y="182" width="44" height="26" rx="0" class="caja"/>
+<text x="16" y="199" class="t t-s" text-anchor="start">5</text>
+<rect x="54" y="182" width="120" height="26" rx="0" class="caja"/>
+<text x="60" y="199" class="t t-mono" text-anchor="start" style="font-size:11px">lee «.»</text>
+<rect x="174" y="182" width="120" height="26" rx="0" class="caja"/>
+<text x="180" y="199" class="t t-mono" text-anchor="start" style="font-size:11px">M0 → M1</text>
+<rect x="294" y="182" width="190" height="26" rx="0" class="caja"/>
+<text x="300" y="199" class="t t-s" text-anchor="start">PUNTO, pos. 3</text>
+<rect x="484" y="182" width="406" height="26" rx="0" class="caja"/>
+<text x="490" y="199" class="t t-s" text-anchor="start">M1 acepta PUNTO</text>
+<rect x="10" y="208" width="44" height="26" rx="0" class="caja"/>
+<text x="16" y="225" class="t t-s" text-anchor="start">6</text>
+<rect x="54" y="208" width="120" height="26" rx="0" class="caja"/>
+<text x="60" y="225" class="t t-mono" text-anchor="start" style="font-size:11px">«x»: sin salida</text>
+<rect x="174" y="208" width="120" height="26" rx="0" class="caja"/>
+<text x="180" y="225" class="t t-mono" text-anchor="start" style="font-size:11px">desde M1</text>
+<rect x="294" y="208" width="190" height="26" rx="0" class="caja"/>
+<text x="300" y="225" class="t t-s" text-anchor="start">PUNTO, pos. 3</text>
+<rect x="484" y="208" width="406" height="26" rx="0" class="caja"/>
+<text x="490" y="225" class="t t-s" text-anchor="start">emite PUNTO «.»; no retrocede nada</text>
+<rect x="10" y="234" width="44" height="26" rx="0" class="caja"/>
+<text x="16" y="251" class="t t-s" text-anchor="start">7</text>
+<rect x="54" y="234" width="120" height="26" rx="0" class="caja"/>
+<text x="60" y="251" class="t t-mono" text-anchor="start" style="font-size:11px">lee «x»</text>
+<rect x="174" y="234" width="120" height="26" rx="0" class="caja"/>
+<text x="180" y="251" class="t t-mono" text-anchor="start" style="font-size:11px">M0 → M3</text>
+<rect x="294" y="234" width="190" height="26" rx="0" class="caja"/>
+<text x="300" y="251" class="t t-s" text-anchor="start">NOMBRE, pos. 4</text>
+<rect x="484" y="234" width="406" height="26" rx="0" class="caja"/>
+<text x="490" y="251" class="t t-s" text-anchor="start">M3 acepta NOMBRE</text>
+<rect x="10" y="260" width="44" height="26" rx="0" class="caja"/>
+<text x="16" y="277" class="t t-s" text-anchor="start">8</text>
+<rect x="54" y="260" width="120" height="26" rx="0" class="caja"/>
+<text x="60" y="277" class="t t-mono" text-anchor="start" style="font-size:11px">fin del texto</text>
+<rect x="174" y="260" width="120" height="26" rx="0" class="caja"/>
+<text x="180" y="277" class="t t-mono" text-anchor="start" style="font-size:11px">desde M3</text>
+<rect x="294" y="260" width="190" height="26" rx="0" class="caja"/>
+<text x="300" y="277" class="t t-s" text-anchor="start">NOMBRE, pos. 4</text>
+<rect x="484" y="260" width="406" height="26" rx="0" class="caja"/>
+<text x="490" y="277" class="t t-s" text-anchor="start">emite NOMBRE «x»</text>
+<text x="14" y="310" class="t t-xs t-b k-red" text-anchor="start">LA PRIORIDAD: SI DOS PATRONES ACEPTAN EL MISMO LEXEMA, GANA EL PRIMERO DE LA LISTA</text>
+<text x="14" y="332" class="t t-mono" text-anchor="start" style="font-size:12px">IF = "if"      NOMBRE = [a-z]+</text>
+<rect x="10" y="342" width="130" height="24" rx="0" class="c-red"/>
+<text x="16" y="358" class="t t-b t-s" text-anchor="start">texto</text>
+<rect x="140" y="342" width="220" height="24" rx="0" class="c-red"/>
+<text x="146" y="358" class="t t-b t-s" text-anchor="start">patrones que lo aceptan</text>
+<rect x="360" y="342" width="150" height="24" rx="0" class="c-red"/>
+<text x="366" y="358" class="t t-b t-s" text-anchor="start">gana</text>
+<rect x="510" y="342" width="380" height="24" rx="0" class="c-red"/>
+<text x="516" y="358" class="t t-b t-s" text-anchor="start">por qué</text>
+<rect x="10" y="366" width="130" height="26" rx="0" class="caja"/>
+<text x="16" y="383" class="t t-mono" text-anchor="start" style="font-size:11px">if</text>
+<rect x="140" y="366" width="220" height="26" rx="0" class="caja"/>
+<text x="146" y="383" class="t t-s" text-anchor="start">IF y NOMBRE (empatan)</text>
+<rect x="360" y="366" width="150" height="26" rx="0" class="caja"/>
+<text x="366" y="383" class="t t-mono" text-anchor="start" style="font-size:11px">IF</text>
+<rect x="510" y="366" width="380" height="26" rx="0" class="caja"/>
+<text x="516" y="383" class="t t-s" text-anchor="start">mismo largo: se elige el patrón escrito primero</text>
+<rect x="10" y="392" width="130" height="26" rx="0" class="caja"/>
+<text x="16" y="409" class="t t-mono" text-anchor="start" style="font-size:11px">iff</text>
+<rect x="140" y="392" width="220" height="26" rx="0" class="caja"/>
+<text x="146" y="409" class="t t-s" text-anchor="start">solo NOMBRE</text>
+<rect x="360" y="392" width="150" height="26" rx="0" class="caja"/>
+<text x="366" y="409" class="t t-mono" text-anchor="start" style="font-size:11px">NOMBRE</text>
+<rect x="510" y="392" width="380" height="26" rx="0" class="caja"/>
+<text x="516" y="409" class="t t-s" text-anchor="start">es más largo: IF ya no acepta</text>
+<rect x="10" y="418" width="130" height="26" rx="0" class="caja"/>
+<text x="16" y="435" class="t t-mono" text-anchor="start" style="font-size:11px">i</text>
+<rect x="140" y="418" width="220" height="26" rx="0" class="caja"/>
+<text x="146" y="435" class="t t-s" text-anchor="start">solo NOMBRE</text>
+<rect x="360" y="418" width="150" height="26" rx="0" class="caja"/>
+<text x="366" y="435" class="t t-mono" text-anchor="start" style="font-size:11px">NOMBRE</text>
+<rect x="510" y="418" width="380" height="26" rx="0" class="caja"/>
+<text x="516" y="435" class="t t-s" text-anchor="start">IF todavía no completó su lexema</text>
+<text x="14" y="466" class="t t-s t-m" text-anchor="start">Si se invierte el orden (NOMBRE primero), IF no se reconoce nunca: es el error clásico de una lista de patrones.</text>
+</svg></div><figcaption><b>El lexema más largo.</b> El escáner lee <code>12.x</code> con cuatro patrones (<code>ENTERO</code>, <code>REAL</code>, <code>PUNTO</code> y <code>NOMBRE</code>): lee <code>12</code> y anota <code>ENTERO</code>, lee el punto, que puede ser el comienzo de un <code>REAL</code>, y al llegar a <code>x</code> no hay transición. Emite <code>ENTERO</code> <code>12</code>, retrocede un carácter y sigue con el punto. Abajo, la prioridad: si <code>IF</code> está antes que <code>NOMBRE</code>, <code>if</code> es <code>IF</code> e <code>iff</code> es <code>NOMBRE</code>.</figcaption></figure><div class="enunciado enunciado-teorema" id="c2-teo-largo"><p class="enunciado-t"><b>Teorema 2.5</b> <span class="nombre">(el escáner devuelve el lexema más largo)</span></p><p>Sea <span class="math">B</span> el AFD mínimo con estado muerto implícito. El escáner que lee mientras haya transición y recuerda el último estado de aceptación emite, desde la posición <span class="math">i</span>, el prefijo <span class="math">w</span> más largo de <span class="math">t[i:]</span> que acepta algún patrón, con el token de menor índice entre los que lo aceptan; y si no hay ninguno, informa un error.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c2-teo-largo">Teorema 2.5</a></summary><p>El escáner recorre <span class="math">t[i:]</span> por el único camino que fija el AFD y se detiene en el primer carácter sin transición, es decir, cuando el autómata caería en el estado muerto. Desde el estado muerto ningún estado de aceptación es alcanzable, así que ningún prefijo más largo que ese punto es aceptado. Entre los prefijos que sí recorrió, el escáner conserva el último en que el estado aceptaba, que es el más largo con esa propiedad. Por el teorema de la construcción de subconjuntos, el token de ese estado es el de menor índice entre los patrones que aceptan <span class="math">w</span>. Si el estado inicial no acepta y ningún prefijo acepta, no se anotó nada, y el análisis informa un error. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>Una cosa que el teorema no promete es el costo. En el caso corriente el escáner lee cada carácter una vez, con unas pocas relecturas. En el peor caso es <b>cuadrático</b>. Con los patrones <code>A = "a"</code> y <code>B = "a"* "b"</code> sobre <span class="math">a^n</span>, desde cada posición el escáner lee hasta el final del texto, buscando una <code>b</code> que no llega, y retrocede para emitir <code>A</code>: la posición <span class="math">i</span> cuesta <span class="math">n - i + 1</span> lecturas y el total es <span class="math">n(n+1)/2</span>, que son 55 lecturas para <span class="math">n = 10</span>, 5050 para <span class="math">n = 100</span> y 500500 para <span class="math">n = 1000</span>. Los léxicos reales no son así, y el de Ceiba no retrocede nunca: en <code>primos.ceiba</code> hay 409 lecturas, 199 lexemas (103 visibles y 96 descartados: un comentario y 95 grupos de espacios) y cero retrocesos. El caso de <code>12.x</code> de la figura sí retrocede una vez, y es un ejemplo de lo que ocurre cuando un patrón largo se queda a medio camino.</p><h3>Palabras reservadas y prioridad</h3><p>Hay dos formas de reconocer <code>if</code>. Se puede dar a <code>IF</code> su patrón propio, escrito <b>antes</b> de <code>NOMBRE</code>; el AFD de <code>IF</code>, <code>IN</code> y <code>NOMBRE</code> tiene 5 estados y el mínimo 5. O se puede leer toda palabra como <code>NOMBRE</code> y buscarla después en una tabla: es lo que hace ceibac con sus 25 palabras reservadas, y el AFD de <code>NOMBRE</code> solo es de 2 estados. La tabla es mejor cuando las reservadas son muchas, porque no multiplica los estados del AFD, y la prioridad es mejor cuando son pocas, porque no necesita código aparte. Con la prioridad entre patrones hay un error clásico: si <code>NOMBRE</code> se escribe <b>antes</b> de <code>IF</code>, el AFD acepta <code>if</code> como <code>NOMBRE</code>, y <code>IF</code> nunca se reconoce. Con la tabla de reservadas no existe, porque la búsqueda ocurre después de leer el lexema completo. El laboratorio muestra el error: sube la línea <code>NOMBRE</code> por encima de <code>IF</code> y la palabra cambia de clase.</p></div><div class="lab" id="02-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>El analizador léxico en marcha: <code>primos.ceiba</code> carácter por carácter, con el estado del autómata y los tokens que salen</h3></div><p class="hint">Avanza con Paso, Atrás, Hasta la ficha o Todo. La cinta muestra el carácter que se lee, y abajo el estado del AFD, el último estado de aceptación anotado, la tabla de tokens que va saliendo y, al final, la comparación con el analizador de ceibac. Cambia el texto, por ejemplo con un carácter ilegal como <code>@</code>, y mira el error.</p><style>
+[id="02-lab-2"] .l22-g{font:500 .85rem/1.5 var(--f-mono);width:100%;box-sizing:border-box;min-height:9rem;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);resize:vertical}
+[id="02-lab-2"] .l22-tit{font:700 .72rem var(--f-display);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+[id="02-lab-2"] .l22-ctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+[id="02-lab-2"] .l22-ctl input[type=range]{flex:1 1 160px;min-width:120px}
+[id="02-lab-2"] .l22-lienzo{overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px}
+[id="02-lab-2"] .l22-lienzo svg{display:block}
+[id="02-lab-2"] .l22-est{margin:0;font:500 .8rem/1.5 var(--f-mono);background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:8px 10px;overflow-x:auto;white-space:pre-wrap}
+[id="02-lab-2"] .l22-tab{overflow:auto;max-height:230px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+[id="02-lab-2"] table.l22-t{border-collapse:collapse;font:500 .8rem var(--f-mono);width:100%}
+[id="02-lab-2"] table.l22-t th,[id="02-lab-2"] table.l22-t td{border-bottom:1px solid var(--line);padding:3px 8px;text-align:left;white-space:nowrap}
+[id="02-lab-2"] table.l22-t th{background:var(--paper);position:sticky;top:0}
+[id="02-lab-2"] table.l22-t tr.nueva td{background:var(--accent-soft)}
+[id="02-lab-2"] table.l22-t td.desc{color:var(--muted)}
+</style>
+<div class="opciones">
+  <label>Programa de partida
+    <select id="l22-pre" aria-label="Elegir un programa de partida"></select>
+  </label>
+</div>
+<div class="l22-tit">El texto que se escanea (puedes editarlo)</div>
+<textarea class="l22-g" id="l22-g" spellcheck="false" aria-label="Texto del programa"></textarea>
+<div class="l22-ctl" aria-label="Controles del escáner">
+  <button type="button" id="l22-ini" aria-label="Volver al principio">⏮ Inicio</button>
+  <button type="button" id="l22-atr" aria-label="Un paso atrás">◀ Atrás</button>
+  <button type="button" id="l22-sig" class="primary" aria-label="Un paso adelante">Paso ▶</button>
+  <button type="button" id="l22-fic" aria-label="Hasta que salga la siguiente ficha">Hasta la ficha ⏭</button>
+  <button type="button" id="l22-fin" aria-label="Hasta el final del texto">Todo ⏩</button>
+  <input type="range" id="l22-r" min="-1" max="0" value="-1" aria-label="Paso del escáner">
+</div>
+<div class="l22-lienzo" id="l22-v"></div>
+<pre class="l22-est" id="l22-est"></pre>
+<div class="readout texto" id="l22-out" aria-live="polite"><span></span></div>
+<div class="l22-tit">Las fichas que han salido (la última, resaltada)</div>
+<div class="l22-tab" id="l22-tab"></div>
+<div class="l22-tit">El resultado completo, contra el <code>lexico</code> de ceibac</div>
+<div class="readout texto" id="l22-res" aria-live="polite"><span></span></div>
+<p class="hint">Cada paso lee un carácter: el autómata cambia de estado. Cuando no hay transición (o se acaba el texto) el escáner emite el lexema más largo que pasó por un estado de aceptación y vuelve a M0. Las palabras reservadas no tienen estados propios: el autómata las lee como NOMBRE y la tabla las reclasifica. Edita el texto: pon <code>@</code> en medio de una línea y mira el error con su columna; escribe <code>ifx</code> contra <code>if</code>; deja una línea en la columna 1 dentro de un paréntesis y mira que no abre una declaración.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Mira los tokens de Python con su propio analizador léxico</h3></div><p>Python trae su analizador léxico como módulo, <code>tokenize</code>, y se puede ver sin instalar nada: es el equivalente de lo que hace el laboratorio, para otro lenguaje. Necesitas Python 3.8 o más reciente.</p><ol class="steps"><li><span>Guarda este texto como <code>ejemplo.py</code>:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">def f(x):</span>
+<span class="ln">    # suma</span>
+<span class="ln">    return x + 1  # fin</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="2" style="counter-reset:st 1"><li><span>Corre el analizador sobre el archivo.</span></li></ol><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>python -m tokenize ejemplo.py</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>python3 -m tokenize ejemplo.py</code><button type="button" class="copiar">Copiar</button></div></div></div><p><b>Qué observar:</b> la primera línea es <code>ENCODING</code>, la codificación del archivo, que no es texto del programa. Después, cada línea de la salida es un token con su posición (línea y columna de inicio y fin), su clase (<code>NAME</code>, <code>OP</code>, <code>NUMBER</code>, <code>COMMENT</code>…) y su lexema. Los comentarios no se descartan aquí: salen como <code>COMMENT</code>, porque este analizador sirve también a herramientas que los necesitan. Hay dos clases de fin de línea: <code>NEWLINE</code>, el fin de una línea con código, y <code>NL</code>, el de una que solo tiene el comentario. Y hay tokens que no son texto: <code>INDENT</code> aparece donde la sangría aumenta, <code>DEDENT</code> donde disminuye y <code>ENDMARKER</code> al final. Python hace en el analizador léxico un trabajo que Ceiba casi no tiene: la sangría. Ceiba solo mira si una línea empieza en la columna 1, para emitir <code>SEP</code>.</p></div></section>
+<section><h2>Generadores de analizadores léxicos: lex, flex y re2c</h2><div class="prose"><p>Todo lo anterior es mecánico, y lo mecánico se automatiza. Un <b>generador de analizadores léxicos</b> (<i>lexer generator</i>) recibe una lista de expresiones regulares con una acción por cada una y escribe el programa del escáner: construye el AFN, lo pasa a AFD, lo minimiza, y emite el código. Es el trabajo de este capítulo hecho por una herramienta.</p></div><figure class="fig fig-flujo" id="02-diagrama-6"><div class="lienzo"><svg viewBox="0 0 900 412" style="min-width:760px" role="img" aria-label="Los generadores de analizadores léxicos. Un archivo de reglas con una expresión regular y una acción por ficha entra a flex, que construye el AFN, el AFD y el AFD mínimo y escribe un archivo en C con las tablas de transición y la función yylex. Abajo, una tabla compara lex, flex y re2c: lex, de Lesk y Schmidt en los Laboratorios Bell hacia 1975, y flex, de Vern Paxson, generan tablas; re2c genera código en C con un salto goto por cada estado, sin tablas.">
+<defs><marker id="c2d6-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="18" class="t t-xs t-b k-red" text-anchor="start">DE LAS REGLAS AL ESCÁNER: EL FLUJO DE LEX, FLEX Y RE2C</text>
+<rect x="10" y="34" width="250" height="104" rx="7" class="caja"/>
+<text x="22" y="54" class="t t-b t-s" text-anchor="start">ceiba.l</text>
+<text x="22" y="74" class="t t-mono" text-anchor="start" style="font-size:10px">[0-9]+            { return ENTERO; }</text>
+<text x="22" y="89" class="t t-mono" text-anchor="start" style="font-size:10px">[a-z_][A-Za-z0-9_']*  { return NOMBRE; }</text>
+<text x="22" y="104" class="t t-mono" text-anchor="start" style="font-size:10px">"-&gt;"|"::"|"&lt;="     { return SIMBOLO; }</text>
+<text x="22" y="119" class="t t-mono" text-anchor="start" style="font-size:10px">[ \t\n]+          { /* se descarta */ }</text>
+<rect x="320" y="52" width="150" height="66" rx="7" class="c-red"/>
+<text x="395" y="78" class="t t-b" text-anchor="middle">flex</text>
+<text x="395" y="96" class="t t-s t-m" text-anchor="middle">AFN → AFD → AFD mínimo</text>
+<text x="395" y="110" class="t t-s t-m" text-anchor="middle">y compresión de tablas</text>
+<rect x="530" y="34" width="190" height="104" rx="7" class="c-enl"/>
+<text x="625" y="56" class="t t-b t-s" text-anchor="middle">lex.yy.c</text>
+<text x="625" y="78" class="t t-mono" text-anchor="middle" style="font-size:11px">yy_nxt[estado][clase]</text>
+<text x="625" y="96" class="t t-mono" text-anchor="middle" style="font-size:11px">int yylex(void) { … }</text>
+<text x="625" y="118" class="t t-s t-m" text-anchor="middle">el AFD hecho tabla</text>
+<rect x="770" y="52" width="120" height="66" rx="7" class="c-tra"/>
+<text x="830" y="78" class="t t-b t-s" text-anchor="middle">el analizador</text>
+<text x="830" y="96" class="t t-s t-m" text-anchor="middle">llama a yylex()</text>
+<text x="830" y="110" class="t t-s t-m" text-anchor="middle">para cada ficha</text>
+<path d="M260 85L318 85" class="ln" marker-end="url(#c2d6-m)"/>
+<path d="M470 85L528 85" class="ln" marker-end="url(#c2d6-m)"/>
+<path d="M720 85L768 85" class="ln" marker-end="url(#c2d6-m)"/>
+<text x="289" y="78" class="t t-s t-m" text-anchor="middle">reglas</text>
+<text x="749" y="78" class="t t-s t-m" text-anchor="middle">fichas</text>
+<text x="14" y="170" class="t t-xs t-b k-red" text-anchor="start">TRES GENERADORES, TRES FORMAS DE GUARDAR EL AFD</text>
+<rect x="10" y="180" width="90" height="26" rx="0" class="c-red"/>
+<text x="18" y="197" class="t t-b t-s" text-anchor="start">herramienta</text>
+<rect x="100" y="180" width="230" height="26" rx="0" class="c-red"/>
+<text x="108" y="197" class="t t-b t-s" text-anchor="start">autoría</text>
+<rect x="330" y="180" width="300" height="26" rx="0" class="c-red"/>
+<text x="338" y="197" class="t t-b t-s" text-anchor="start">cómo representa el AFD</text>
+<rect x="630" y="180" width="260" height="26" rx="0" class="c-red"/>
+<text x="638" y="197" class="t t-b t-s" text-anchor="start">dónde se ve</text>
+<rect x="10" y="206" width="90" height="40" rx="0" class="c-red"/>
+<text x="18" y="230" class="t t-b t-mono" text-anchor="start">lex</text>
+<rect x="100" y="206" width="230" height="40" rx="0" class="caja"/>
+<text x="108" y="230" class="t t-s" text-anchor="start">Lesk y Schmidt, Bell Labs, ~1975</text>
+<rect x="330" y="206" width="300" height="40" rx="0" class="caja"/>
+<text x="338" y="230" class="t t-s" text-anchor="start">tablas de transición en C</text>
+<rect x="630" y="206" width="260" height="40" rx="0" class="caja"/>
+<text x="638" y="230" class="t t-s" text-anchor="start">el original de Unix; casi nadie lo usa ya</text>
+<rect x="10" y="246" width="90" height="40" rx="0" class="c-red"/>
+<text x="18" y="270" class="t t-b t-mono" text-anchor="start">flex</text>
+<rect x="100" y="246" width="230" height="40" rx="0" class="caja"/>
+<text x="108" y="270" class="t t-s" text-anchor="start">Vern Paxson, desde 1987</text>
+<rect x="330" y="246" width="300" height="40" rx="0" class="caja"/>
+<text x="338" y="270" class="t t-s" text-anchor="start">tablas comprimidas (clases de caracteres)</text>
+<rect x="630" y="246" width="260" height="40" rx="0" class="caja"/>
+<text x="638" y="270" class="t t-s" text-anchor="start">el lex de GNU/Linux; con yacc o bison</text>
+<rect x="10" y="286" width="90" height="40" rx="0" class="c-red"/>
+<text x="18" y="310" class="t t-b t-mono" text-anchor="start">re2c</text>
+<rect x="100" y="286" width="230" height="40" rx="0" class="caja"/>
+<text x="108" y="310" class="t t-s" text-anchor="start">Peter Bumbulis y Donald Cowan, 1993</text>
+<rect x="330" y="286" width="300" height="40" rx="0" class="caja"/>
+<text x="338" y="310" class="t t-s" text-anchor="start">código en C: un bloque y un goto por estado</text>
+<rect x="630" y="286" width="260" height="40" rx="0" class="caja"/>
+<text x="638" y="310" class="t t-s" text-anchor="start">PHP y Ninja; también genera Go, Rust y otros</text>
+<text x="14" y="350" class="t t-s" text-anchor="start">Las tres reciben lo mismo: una lista de expresiones regulares con su acción. Lo que cambia es la salida:</text>
+<text x="14" y="368" class="t t-s" text-anchor="start">una tabla que un bucle recorre, o un programa donde cada estado es una etiqueta y cada transición, un salto.</text>
+<text x="14" y="394" class="t t-s t-m" text-anchor="start">ceibac no usa un generador: su analizador léxico, escrito a mano, es el AFD del capítulo hecho código, con la regla del lexema más largo.</text>
+</svg></div><figcaption><b>De las reglas al escáner.</b> El archivo de reglas entra al generador, que escribe un programa en C con la tabla del AFD y la función que devuelve el siguiente token. Abajo, tres generadores y su forma de guardar el AFD: <b>lex</b> (Lesk y Schmidt, Laboratorios Bell, hacia 1975) y <b>flex</b> (Vern Paxson) guardan tablas; <b>re2c</b> (Bumbulis y Cowan, 1993) genera código con un bloque y un <code>goto</code> por estado, sin tablas; lo usan PHP (<i>PHP: Hypertext Preprocessor</i>, un lenguaje para la web) y Ninja (una herramienta que compila proyectos grandes).</figcaption></figure><div class="prose"><p>Para Ceiba un archivo de <code>flex</code> tendría cuatro reglas: <code>[0-9]+ { return ENTERO; }</code>, una por nombre, una por símbolo y una para los espacios sin acción. Lo que sale es una tabla y un bucle como los de arriba, y por eso la prioridad y el lexema más largo funcionan igual: son las dos reglas con que <code>flex</code> resuelve los empates. <b>re2c</b> cambia la representación: en lugar de una tabla que recorre un bucle, cada estado es una etiqueta y cada transición un salto, lo que el compilador de C optimiza mejor; lo usan proyectos como los de la figura. Los escáneres de los compiladores de producción, sin embargo, suelen escribirse a mano, porque dan mejores mensajes y permiten trucos como la sangría de Python. <code>ceibac</code> lo hace: su <code>lexico()</code> es el mismo AFD hecho código, con un bucle <code>while</code> por clase. El laboratorio de esta sección lo comprueba con <code>primos.ceiba</code>: el AFD del capítulo y la función <code>lexico()</code> entregan los mismos 106 tokens, con los separadores.</p></div></section>
+<section><h2>Posiciones y errores léxicos: mensajes que señalan la columna exacta</h2><div class="prose"><p>Un analizador léxico que dice «error» sin decir dónde es inútil. Por eso cada token lleva su <b>línea</b> y su <b>columna</b>, que se calculan contando: cada <code>\n</code> suma una línea y reinicia la columna, y cada carácter suma una columna. El token se crea con la posición de su <b>primer</b> carácter, que es donde estaba el escáner al arrancar.</p><p>El único error que puede cometer el analizador léxico de Ceiba es encontrar un carácter que no abre ningún token. En ese caso el AFD llega al estado muerto sin haber anotado nada, y el mensaje es:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">Error léxico: carácter inesperado '@' (línea 3, columna 7)</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Hay dos políticas posibles. La de ceibac es <b>detenerse</b> en el primer error, que es lo más simple y evita errores en cascada. La otra es el <b>modo pánico léxico</b>: descartar el carácter, avisar y seguir, para que el programador vea varios errores de una vez; es lo que hacen los compiladores de producción. En los dos casos importan dos cosas: que el mensaje cite el carácter (para ver el culpable, como un <code>@</code> pegado desde un procesador de texto) y la posición. Los analizadores sintácticos que vienen después hacen lo mismo con una dificultad añadida, que es decidir dónde reanudar: eso es el modo pánico del <a href="03-analisis-sintactico-descendente.html">capítulo siguiente</a>.</p></div><div class="caso"><b>Un caso real</b><p>Un operador FTTH (fibra hasta el hogar, <i>fiber to the home</i>) de la región tenía un lenguaje pequeño de reglas, con un analizador léxico escrito a mano que probaba las palabras reservadas con «el texto empieza con». Un nombre como <code>interfaz</code> se leía como la palabra reservada <code>in</code> seguida de <code>terfaz</code>. El error no era del autómata sino de la regla: la palabra reservada debía ser el lexema <b>más largo</b> y no un prefijo. Lo arregló leyendo toda palabra completa como nombre y buscándola después en la tabla de reservadas, y agregó una prueba por cada palabra reservada.</p></div></section>
+<section><h2>Ejercicios</h2><div class="ejercicio" id="c2-ejr-1"><p class="enunciado-t"><b>Ejercicio 2.1</b> <span class="nivel" aria-label="Dificultad 1 de 3">★☆☆</span></p><p>Clasifica los lexemas de <code>let x' = 42 -- fin</code> según los patrones de Ceiba, e indica cuáles se descartan.</p></div><details class="pista"><summary>Pista</summary><p><code>'</code> puede aparecer dentro de un nombre, pero no al comienzo. El comentario empieza con <code>--</code>.</p></details><details class="solucion"><summary>Solución</summary><p><code>let</code> es <code>NOMBRE</code> por el patrón y <code>RESERVADA</code> por la tabla; <code>x'</code> es <code>NOMBRE</code> (el apóstrofo es válido después de la primera letra), <code>=</code> es <code>SIMBOLO</code>, <code>42</code> es <code>ENTERO</code>. Se descartan los espacios y el comentario <code>-- fin</code> completo. Salen cuatro tokens más el <code>FIN</code>.</p></details><div class="ejercicio" id="c2-ejr-2"><p class="enunciado-t"><b>Ejercicio 2.2</b> <span class="nivel" aria-label="Dificultad 1 de 3">★☆☆</span></p><p>¿Cuántos estados tiene el AFN de Thompson, con inicial global, de la expresión <code>a? b</code>?</p></div><details class="pista"><summary>Pista</summary><p>Un carácter vale 2 estados, la opción suma 2 y la concatenación identifica un estado.</p></details><details class="solucion"><summary>Solución</summary><p><span class="math">a</span> tiene 2; <span class="math">a?</span> tiene <span class="math">2 + 2 = 4</span>; <span class="math">b</span> tiene 2; la concatenación tiene <span class="math">4 + 2 - 1 = 5</span>; con el inicial global, 6. El teorema de Thompson da una cota de <span class="math">2m = 2 \cdot 3 = 6</span> para <span class="math">N(r)</span>, y <span class="math">5 \le 6</span>.</p></details><div class="ejercicio" id="c2-ejr-3"><p class="enunciado-t"><b>Ejercicio 2.3</b> <span class="nivel" aria-label="Dificultad 2 de 3">★★☆</span></p><p>Con <code>SIMBOLO</code> que incluye <code>&lt;</code> y <code>&lt;=</code>, ¿en qué tokens se parte <code>a&lt;=b</code> y en cuáles <code>a&lt;-b</code>? Justifica con la regla del lexema más largo.</p></div><details class="pista"><summary>Pista</summary><p>El escáner solo se detiene cuando no hay transición; después emite lo último que anotó.</p></details><details class="solucion"><summary>Solución</summary><p>En <code>a&lt;=b</code>: <code>a</code>; en <code>&lt;</code> anota <code>SIMBOLO</code> y sigue; con <code>=</code> llega a un estado de aceptación más largo y anota <code>&lt;=</code>; con <code>b</code> no hay transición, emite <code>&lt;=</code> y empieza <code>b</code>. Tokens: <code>a</code>, <code>&lt;=</code>, <code>b</code>. En <code>a&lt;-b</code>: <code>&lt;</code> anota <code>SIMBOLO</code>, y <code>-</code> no tiene transición desde ese estado (<code>&lt;-</code> no es un símbolo de Ceiba), así que emite <code>&lt;</code>; <code>-</code> es un <code>SIMBOLO</code> y <code>b</code> es un <code>NOMBRE</code>. Tokens: <code>a</code>, <code>&lt;</code>, <code>-</code>, <code>b</code>.</p></details><div class="ejercicio" id="c2-ejr-4"><p class="enunciado-t"><b>Ejercicio 2.4</b> <span class="nivel" aria-label="Dificultad 2 de 3">★★☆</span></p><p>El AFD de subconjuntos de <code>(a|b)*abb</code> tiene 5 estados, <span class="math">D_0</span> a <span class="math">D_4</span>, con <span class="math">D_0 \xrightarrow{a} D_1</span>, <span class="math">D_0 \xrightarrow{b} D_2</span>, <span class="math">D_1 \xrightarrow{a} D_1</span>, <span class="math">D_1 \xrightarrow{b} D_3</span>, <span class="math">D_2 \xrightarrow{a} D_1</span>, <span class="math">D_2 \xrightarrow{b} D_2</span>, <span class="math">D_3 \xrightarrow{a} D_1</span>, <span class="math">D_3 \xrightarrow{b} D_4</span>, <span class="math">D_4 \xrightarrow{a} D_1</span>, <span class="math">D_4 \xrightarrow{b} D_2</span>, y solo <span class="math">D_4</span> acepta. ¿Qué dos estados funde Hopcroft y por qué?</p></div><details class="pista"><summary>Pista</summary><p>Parte de <span class="math">\{D_4\}</span> y <span class="math">\{D_0, D_1, D_2, D_3\}</span> y divide con la clase <code>b</code>.</p></details><details class="solucion"><summary>Solución</summary><p>Funde <span class="math">D_0</span> y <span class="math">D_2</span>. Con <code>b</code>, solo <span class="math">D_3</span> va al bloque que acepta, así que se separa <span class="math">\{D_3\}</span>; luego, con <code>b</code>, <span class="math">D_1</span> va a <span class="math">D_3</span> y <span class="math">D_0</span> y <span class="math">D_2</span> no, y se separa <span class="math">\{D_1\}</span>. Queda <span class="math">\{D_0, D_2\}</span>, que con <code>a</code> va a <span class="math">D_1</span> y con <code>b</code> va a un estado del propio bloque: no se puede dividir más. El mínimo tiene 4 estados.</p></details><div class="ejercicio" id="c2-ejr-5"><p class="enunciado-t"><b>Ejercicio 2.5</b> <span class="nivel" aria-label="Dificultad 3 de 3">★★★</span></p><p>Demuestra que el AFD mínimo de «el <span class="math">n</span>-ésimo carácter desde el final es <code>a</code>» sobre <span class="math">\{a, b\}</span> tiene al menos <span class="math">2^n</span> estados.</p></div><details class="pista"><summary>Pista</summary><p>Toma dos cadenas distintas de largo <span class="math">n</span>. Busca una cola que las distinga.</p></details><details class="solucion"><summary>Solución</summary><p>Sean <span class="math">u \neq v</span> de largo <span class="math">n</span> que difieren en la posición <span class="math">j</span> (de 1 a <span class="math">n</span>), digamos <span class="math">u_j = a</span> y <span class="math">v_j = b</span>. Con la cola <span class="math">z = b^{j-1}</span>, el <span class="math">n</span>-ésimo carácter desde el final de <span class="math">uz</span> es <span class="math">u_j</span> (después de <span class="math">u_j</span> vienen <span class="math">n - j</span> caracteres de <span class="math">u</span> y <span class="math">j - 1</span> de <span class="math">z</span>, en total <span class="math">n - 1</span>, así que <span class="math">u_j</span> queda en la posición <span class="math">n</span> desde el final): <span class="math">uz</span> se acepta y <span class="math">vz</span> no. Entonces el AFD llega a estados distintos tras leer <span class="math">u</span> y <span class="math">v</span>. Hay <span class="math">2^n</span> cadenas de largo <span class="math">n</span>, así que hay al menos <span class="math">2^n</span> estados. Coincide con lo medido: 4, 8, 16 y 32 para <span class="math">n = 2, 3, 4, 5</span>.</p></details><div class="ejercicio" id="c2-ejr-6"><p class="enunciado-t"><b>Ejercicio 2.6</b> <span class="nivel" aria-label="Dificultad 3 de 3">★★★</span></p><p>Con los patrones <code>A = "a"</code> y <code>B = "a"* "b"</code>, calcula cuántos caracteres lee el escáner sobre <span class="math">a^n</span> y demuestra que es cuadrático. ¿Cuántos son para <span class="math">n = 100</span>?</p></div><details class="pista"><summary>Pista</summary><p>Desde la posición <span class="math">i</span>, el escáner solo se detiene al final del texto, porque <code>B</code> sigue esperando una <code>b</code>.</p></details><details class="solucion"><summary>Solución</summary><p>Desde la posición <span class="math">i</span> (de 1 a <span class="math">n</span>) el escáner lee los <span class="math">n - i + 1</span> caracteres restantes, no encuentra <code>b</code>, vuelve al último estado de aceptación (que es <code>A</code> tras la primera <code>a</code>) y emite <code>A</code>. El total es <span class="math">\sum_{i=1}^{n} (n - i + 1) = n(n+1)/2</span>, que crece como <span class="math">n^2/2</span>. Para <span class="math">n = 100</span> son 5050 lecturas para 100 tokens.</p></details></section>
+<section><h2>La idea clave</h2><div class="prose"><p>Un analizador léxico es un AFD que se genera solo a partir de expresiones regulares. Cada token es un patrón; la construcción de Thompson los convierte en un AFN de tamaño lineal, la de subconjuntos en un AFD (a costa, en el peor caso, de un salto exponencial que en los lenguajes reales no ocurre) y la de Hopcroft lo reduce a su forma mínima en <span class="math">O(k\,n\log n)</span>: el léxico completo de Ceiba pasa de 73 estados a 35 y a 17. El escáner recorre ese autómata con dos reglas: el <b>lexema más largo</b> y, si dos patrones empatan, el <b>primero de la lista</b>. Lo demás, desde lex hasta el <code>lexico()</code> de ceibac, es la misma tabla escrita de otra manera.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>¿Qué es un lexema, un token y un patrón?</summary><p>El lexema es el texto concreto, el token es el lexema clasificado y con su posición, y el patrón es la expresión regular que describe todos los lexemas de una clase.</p></details><details><summary>¿Cuántos estados tiene el AFN de Thompson de <code>a|b</code>, con inicial global?</summary><p>7: 2 por cada carácter, 2 de la unión y 1 del inicial global.</p></details><details><summary>¿Por qué la construcción de subconjuntos puede producir un AFD enorme y casi nunca lo hace en un lenguaje real?</summary><p>En el peor caso un AFN de <span class="math">n</span> estados da <span class="math">2^n</span>, como «el <span class="math">n</span>-ésimo desde el final es <code>a</code>»; los patrones de un lenguaje (números, nombres, símbolos) no guardan información lejana, y el de Ceiba pasa de 73 a 35.</p></details><details><summary>¿Qué hace el escáner cuando llega a un carácter sin transición?</summary><p>Emite el último token anotado y retrocede a esa posición; si no había anotado nada, informa un error léxico.</p></details><details><summary>¿Qué pasa si <code>NOMBRE</code> se escribe antes que <code>IF</code>?</summary><p>Ambos aceptan <code>if</code> con el mismo largo, gana el primero, y <code>IF</code> nunca se reconoce.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Cómo se reconocen los lexemas más largos en tiempo lineal aunque haya retrocesos?<small>Pista: busca «maximal munch tokenization in linear time Reps».</small></li><li>¿Cómo genera el analizador léxico de Python los tokens <code>INDENT</code> y <code>DEDENT</code> con una pila de sangrías?<small>Pista: busca «Python lexical analysis indentation INDENT DEDENT».</small></li><li>¿Cómo comprime flex sus tablas, con clases de equivalencia y la tabla de pares?<small>Pista: busca «flex table compression yy_nxt yy_base».</small></li><li>¿Qué son los analizadores léxicos con modos (condiciones de arranque) y para qué se usan, por ejemplo con las cadenas?<small>Pista: busca «flex start conditions».</small></li><li>¿Qué es un autómata de Brzozowski y la derivada de una expresión regular como alternativa a Thompson?<small>Pista: busca «Brzozowski derivatives regular expressions lexer».</small></li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://swtch.com/~rsc/regexp/regexp1.html" target="_blank" rel="noopener">Regular Expression Matching Can Be Simple And Fast (Russ Cox) <small>la construcción de Thompson explicada con el código de su origen, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/Powerset_construction" target="_blank" rel="noopener">Powerset construction en Wikipedia <small>el algoritmo de subconjuntos y su peor caso, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/DFA_minimization" target="_blank" rel="noopener">DFA minimization en Wikipedia <small>Moore, Hopcroft y Brzozowski, con las complejidades, en inglés</small></a><a class="vid" href="https://westes.github.io/flex/manual/" target="_blank" rel="noopener">El manual de flex <small>el formato de las reglas, el lexema más largo y las tablas, en inglés</small></a><a class="vid" href="https://re2c.org/" target="_blank" rel="noopener">re2c <small>el generador que escribe código en vez de tablas, en inglés</small></a><a class="vid" href="https://regex101.com/" target="_blank" rel="noopener">regex101 <small>un probador de expresiones regulares en el navegador, con explicación paso a paso, en inglés</small></a><a class="vid" href="https://docs.python.org/3/library/tokenize.html" target="_blank" rel="noopener">El módulo tokenize de Python <small>el analizador léxico de Python, que usa la práctica</small></a><a class="vid" href="https://caleb531.github.io/automata/" target="_blank" rel="noopener">automata-lib <small>la biblioteca de autómatas de Python que usa la práctica, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="02-lab-1"]');
+  const q=s=>raiz.querySelector(s);
+  /* ===== Motor léxico: expresiones regulares, Thompson, subconjuntos, Hopcroft, grafos y escáner ===== */
+class ErrLex extends Error {}
+const MAXC = 0xFFFF;
+function normIv(iv) {
+  const a = iv.map(x => [x[0], x[1]]).sort((p, q) => p[0] - q[0]);
+  const out = [];
+  for (const x of a) {
+    if (out.length && x[0] <= out[out.length - 1][1] + 1) out[out.length - 1][1] = Math.max(out[out.length - 1][1], x[1]);
+    else out.push([x[0], x[1]]);
+  }
+  return out;
+}
+function compIv(iv) {
+  const a = normIv(iv), out = [];
+  let p = 0;
+  for (const x of a) { if (x[0] > p) out.push([p, x[0] - 1]); p = x[1] + 1; }
+  if (p <= MAXC) out.push([p, MAXC]);
+  return out;
+}
+const chrTxt = c => c === 32 ? '␣' : c === 10 ? '\\n' : c === 9 ? '\\t' : c === 13 ? '\\r' : c < 32 ? '\\x' + c.toString(16) : String.fromCharCode(c);
+function ivTxt(iv) {
+  const a = normIv(iv);
+  if (!a.length) return '∅';
+  const cubre = a.reduce((s, x) => s + x[1] - x[0] + 1, 0);
+  if (cubre > 0x8000 && a.length > 1 || (a.length === 1 && a[0][0] === 0 && a[0][1] === MAXC)) {
+    const c = compIv(a);
+    return c.length ? 'no ' + ivTxt(c) : 'cualquiera';
+  }
+  return a.map(x => x[0] === x[1] ? chrTxt(x[0]) : x[1] <= x[0] + 2 ? Array.from({ length: x[1] - x[0] + 1 }, (_, k) => chrTxt(x[0] + k)).join('') : chrTxt(x[0]) + '-' + chrTxt(x[1])).join('');
+}
+/* ---- analizador de expresiones regulares: a | b, ab, a* a+ a?, (a), [a-z] [^x], "texto", \d \n \t, . ---- */
+function parseRegex(src, nombre) {
+  let i = 0;
+  const err = (m) => { throw new ErrLex('Patrón ' + nombre + ': ' + m + ' (posición ' + (i + 1) + ')'); };
+  const esc = (c) => c === 'n' ? 10 : c === 't' ? 9 : c === 'r' ? 13 : c.charCodeAt(0);
+  const ESPECIALES = '|*+?()[]".\\';
+  function alt() {
+    const ramas = [cat()];
+    while (src[i] === '|') { i++; ramas.push(cat()); }
+    return ramas.length === 1 ? ramas[0] : { t: 'alt', a: ramas };
+  }
+  function cat() {
+    const xs = [];
+    for (;;) {
+      while (src[i] === ' ') i++;
+      if (i >= src.length || src[i] === '|' || src[i] === ')') break;
+      xs.push(post());
+    }
+    if (!xs.length) err('hay una alternativa vacía; escribe algo entre las barras o usa ? para lo opcional');
+    return xs.length === 1 ? xs[0] : { t: 'cat', a: xs };
+  }
+  function post() {
+    let x = atomo();
+    for (;;) {
+      while (src[i] === ' ') i++;
+      const c = src[i];
+      if (c === '*') { i++; x = { t: 'star', x }; }
+      else if (c === '+') { i++; x = { t: 'plus', x }; }
+      else if (c === '?') { i++; x = { t: 'opt', x }; }
+      else break;
+    }
+    return x;
+  }
+  function atomo() {
+    const c = src[i];
+    if (c === '(') {
+      i++; const x = alt();
+      if (src[i] !== ')') err('falta cerrar el paréntesis');
+      i++; return x;
+    }
+    if (c === '[') return clase();
+    if (c === '"') {
+      i++; const xs = [];
+      while (i < src.length && src[i] !== '"') {
+        if (src[i] === '\\' && i + 1 < src.length) { i++; xs.push({ t: 'set', iv: [[esc(src[i]), esc(src[i])]] }); }
+        else xs.push({ t: 'set', iv: [[src.charCodeAt(i), src.charCodeAt(i)]] });
+        i++;
+      }
+      if (src[i] !== '"') err('falta cerrar las comillas');
+      i++;
+      if (!xs.length) err('las comillas están vacías');
+      return xs.length === 1 ? xs[0] : { t: 'cat', a: xs };
+    }
+    if (c === '.') { i++; return { t: 'set', iv: compIv([[10, 10]]) }; }
+    if (c === '\\') {
+      i++;
+      if (i >= src.length) err('la barra invertida quedó sola al final');
+      const d = src[i++];
+      if (d === 'd') return { t: 'set', iv: [[48, 57]] };
+      return { t: 'set', iv: [[esc(d), esc(d)]] };
+    }
+    if (c === '*' || c === '+' || c === '?') err('«' + c + '» no tiene nada a la izquierda');
+    if (c === ']') err('«]» sin su «[»');
+    i++;
+    return { t: 'set', iv: [[c.charCodeAt(0), c.charCodeAt(0)]] };
+  }
+  function clase() {
+    i++; let neg = false;
+    if (src[i] === '^') { neg = true; i++; }
+    const ivs = [];
+    const lee = () => {
+      if (i >= src.length) err('falta cerrar el corchete');
+      if (src[i] === '\\') {
+        i++; if (i >= src.length) err('falta cerrar el corchete');
+        const d = src[i++];
+        if (d === 'd') return 'd';
+        return esc(d);
+      }
+      return src.charCodeAt(i++);
+    };
+    while (src[i] !== ']') {
+      const a = lee();
+      if (a === 'd') { ivs.push([48, 57]); continue; }
+      if (src[i] === '-' && src[i + 1] !== ']' && i + 1 < src.length) {
+        i++; const b = lee();
+        if (b === 'd' || b < a) err('el rango «' + chrTxt(a) + '-' + (b === 'd' ? '\\d' : chrTxt(b)) + '» está al revés');
+        ivs.push([a, b]);
+      } else ivs.push([a, a]);
+    }
+    i++;
+    if (!ivs.length) err('la clase está vacía');
+    return { t: 'set', iv: neg ? compIv(ivs) : normIv(ivs) };
+  }
+  const x = alt();
+  if (i < src.length) err(src[i] === ')' ? '«)» sin su «(»' : 'sobra «' + src[i] + '»');
+  return x;
+}
+/* ---- Thompson: cada pieza se construye a partir de un estado de entrada y devuelve su estado de salida ---- */
+function thompson(patrones) {
+  const est = [];
+  const nuevo = () => { est.push({ id: est.length, eps: [], tr: [], acc: null }); return est[est.length - 1]; };
+  function construye(x, ini) {
+    switch (x.t) {
+      case 'set': { const f = nuevo(); ini.tr.push({ iv: x.iv, a: f.id }); return f; }
+      case 'cat': { let m = ini; for (const y of x.a) m = construye(y, m); return m; }
+      case 'alt': {
+        const fines = x.a.map(y => { const s = nuevo(); ini.eps.push(s.id); return construye(y, s); });
+        const f = nuevo(); fines.forEach(e => e.eps.push(f.id)); return f;
+      }
+      case 'star': {
+        const s = nuevo(); ini.eps.push(s.id); const e = construye(x.x, s); const f = nuevo();
+        ini.eps.push(f.id); e.eps.push(s.id); e.eps.push(f.id); return f;
+      }
+      case 'plus': {
+        const s = nuevo(); ini.eps.push(s.id); const e = construye(x.x, s); const f = nuevo();
+        e.eps.push(s.id); e.eps.push(f.id); return f;
+      }
+      case 'opt': {
+        const s = nuevo(); ini.eps.push(s.id); const e = construye(x.x, s); const f = nuevo();
+        ini.eps.push(f.id); e.eps.push(f.id); return f;
+      }
+    }
+  }
+  const inicio = nuevo();
+  const porPatron = [];
+  patrones.forEach((p, k) => {
+    const antes = est.length;
+    const s = nuevo(); inicio.eps.push(s.id);
+    const f = construye(p.ast, s);
+    f.acc = { tok: p.nombre, prio: k };
+    porPatron.push({ nombre: p.nombre, estados: est.length - antes });
+  });
+  return { estados: est, inicio: 0, porPatron };
+}
+/* ---- clases de caracteres: los intervalos entre todos los límites que aparecen en el AFN ---- */
+function clasesDe(afn) {
+  const pts = new Set([0, MAXC + 1]);
+  afn.estados.forEach(s => s.tr.forEach(t => t.iv.forEach(x => { pts.add(x[0]); pts.add(x[1] + 1); })));
+  const a = [...pts].sort((p, q) => p - q), cl = [];
+  for (let k = 0; k + 1 < a.length; k++) cl.push([a[k], a[k + 1] - 1]);
+  return cl;
+}
+const contiene = (iv, c) => iv.some(x => x[0] <= c && c <= x[1]);
+function cierreEps(afn, conj) {
+  const vis = new Set(conj), pila = [...conj];
+  while (pila.length) { const s = pila.pop(); for (const e of afn.estados[s].eps) if (!vis.has(e)) { vis.add(e); pila.push(e); } }
+  return [...vis].sort((p, q) => p - q);
+}
+/* ---- construcción de subconjuntos ---- */
+function subconjuntos(afn) {
+  const cl = clasesDe(afn);
+  const ini = cierreEps(afn, [afn.inicio]);
+  const clave = s => s.join(',');
+  const dfa = [{ id: 0, nfa: ini, trans: new Array(cl.length).fill(-1), tok: null }];
+  const idx = new Map([[clave(ini), 0]]);
+  const aceptacion = (conj) => {
+    let mejor = null;
+    conj.forEach(s => { const a = afn.estados[s].acc; if (a && (!mejor || a.prio < mejor.prio)) mejor = a; });
+    return mejor;
+  };
+  dfa[0].acc = aceptacion(ini);
+  for (let d = 0; d < dfa.length; d++) {
+    cl.forEach((c, k) => {
+      const mov = new Set();
+      dfa[d].nfa.forEach(s => afn.estados[s].tr.forEach(t => { if (contiene(t.iv, c[0])) mov.add(t.a); }));
+      if (!mov.size) return;
+      const U = cierreEps(afn, [...mov]);
+      const key = clave(U);
+      if (!idx.has(key)) { idx.set(key, dfa.length); dfa.push({ id: dfa.length, nfa: U, trans: new Array(cl.length).fill(-1), tok: null, acc: aceptacion(U) }); }
+      dfa[d].trans[k] = idx.get(key);
+    });
+  }
+  return { estados: dfa, clases: cl };
+}
+/* ---- Hopcroft: refinar la partición, mirando solo el bloque más pequeño de cada división ---- */
+function hopcroft(dfa) {
+  const n = dfa.estados.length, K = dfa.clases.length;
+  const SUM = n; // estado sumidero, solo para completar la función
+  const delta = (s, c) => { if (s === SUM) return SUM; const t = dfa.estados[s].trans[c]; return t < 0 ? SUM : t; };
+  const total = n + 1;
+  const marca = s => s === SUM ? '\0' : (dfa.estados[s].acc ? dfa.estados[s].acc.tok : '\0');
+  const grupos = new Map();
+  for (let s = 0; s < total; s++) { const m = marca(s); if (!grupos.has(m)) grupos.set(m, []); grupos.get(m).push(s); }
+  let P = [...grupos.values()].map(b => new Set(b));
+  const traza = [{ paso: 'inicial', particion: P.map(b => [...b]) }];
+  const inv = [];
+  for (let c = 0; c < K; c++) { inv.push(Array.from({ length: total }, () => [])); for (let s = 0; s < total; s++) inv[c][delta(s, c)].push(s); }
+  let W = P.slice();
+  let divisiones = 0;
+  while (W.length) {
+    const A = W.pop();
+    for (let c = 0; c < K; c++) {
+      const X = new Set();
+      A.forEach(t => inv[c][t].forEach(s => X.add(s)));
+      if (!X.size) continue;
+      const nuevaP = [];
+      for (const Y of P) {
+        const I = new Set(), D = new Set();
+        Y.forEach(s => (X.has(s) ? I : D).add(s));
+        if (I.size && D.size) {
+          nuevaP.push(I, D); divisiones++;
+          const w = W.findIndex(b => b === Y);
+          if (w >= 0) { W.splice(w, 1, I, D); } else W.push(I.size <= D.size ? I : D);
+          traza.push({ paso: 'divide por la clase ' + ivTxt([dfa.clases[c]]), particion: null, I: [...I], D: [...D] });
+        } else nuevaP.push(Y);
+      }
+      P = nuevaP;
+      // actualizar las referencias de W a los bloques viejos ya fue hecho arriba
+    }
+  }
+  // bloques: dejar fuera el del sumidero
+  const bloqueDe = new Array(total).fill(-1);
+  P.forEach((b, k) => b.forEach(s => { bloqueDe[s] = k; }));
+  const muerto = bloqueDe[SUM];
+  // renumerar por orden de descubrimiento desde el inicio
+  const orden = new Map();
+  const cola = [bloqueDe[0]]; orden.set(bloqueDe[0], 0);
+  const rep = new Array(P.length).fill(-1);
+  P.forEach((b, k) => { rep[k] = Math.min(...[...b].filter(s => s !== SUM)); });
+  const min = [];
+  for (let q = 0; q < cola.length; q++) {
+    const k = cola[q]; const r = rep[k];
+    const e = { id: orden.get(k), miembros: [...P[k]].filter(s => s !== SUM).sort((a, b) => a - b), trans: new Array(K).fill(-1), acc: dfa.estados[r].acc };
+    for (let c = 0; c < K; c++) {
+      const t = bloqueDe[delta(r, c)];
+      if (t === muerto) continue;
+      if (!orden.has(t)) { orden.set(t, cola.length); cola.push(t); }
+      e.trans[c] = orden.get(t);
+    }
+    min.push(e);
+  }
+  return { estados: min, clases: dfa.clases, divisiones, traza, sumidero: SUM };
+}
+/* Moore (para comprobar que Hopcroft da el mismo número de estados) */
+function mooreCuenta(dfa) {
+  const n = dfa.estados.length, K = dfa.clases.length, SUM = n;
+  const delta = (s, c) => s === SUM ? SUM : (dfa.estados[s].trans[c] < 0 ? SUM : dfa.estados[s].trans[c]);
+  let col = Array.from({ length: n + 1 }, (_, s) => s === SUM ? '\0' : (dfa.estados[s].acc ? dfa.estados[s].acc.tok : '\0'));
+  let cuantos = new Set(col).size;
+  for (;;) {
+    const sig = col.map((c, s) => c + '|' + Array.from({ length: K }, (_, k) => col[delta(s, k)]).join(','));
+    const m = new Map(); const nuevo = sig.map(x => { if (!m.has(x)) m.set(x, m.size); return m.get(x); });
+    col = nuevo;
+    if (m.size === cuantos) { cuantos = m.size; break; }
+    cuantos = m.size;
+  }
+  return cuantos - 1; // sin el bloque del sumidero
+}
+function construirTodo(patrones) {
+  const afn = thompson(patrones);
+  const dfa = subconjuntos(afn);
+  const min = hopcroft(dfa);
+  return { afn, dfa, min };
+}
+/* ---- leer la lista de patrones: «NOMBRE = expresión», uno por línea ---- */
+function leerPatrones(texto) {
+  const pats = [];
+  texto.split('\n').forEach((ln, k) => {
+    const t = ln.trim();
+    if (!t || t[0] === '#') return;
+    const m = ln.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$/);
+    if (!m) throw new ErrLex('Línea ' + (k + 1) + ': escribe «NOMBRE = expresión regular»');
+    pats.push({ nombre: m[1], fuente: m[2], ast: parseRegex(m[2], m[1]) });
+  });
+  if (!pats.length) throw new ErrLex('Escribe al menos un patrón, por ejemplo  ENTERO = [0-9]+');
+  return pats;
+}
+/* ---- escáner por el AFD mínimo: el lexema más largo ---- */
+function claseDe(cl, c) {
+  let lo = 0, hi = cl.length - 1;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (cl[m][1] < c) lo = m + 1; else hi = m; }
+  return lo;
+}
+function escanearAFD(mdfa, texto) {
+  const cl = mdfa.clases, n = texto.length;
+  const eventos = [];
+  let pos = 0, linea = 1, ini = 0;
+  const colDe = (p) => p - ini + 1;
+  const adelanta = (de, hasta) => { for (let p = de; p < hasta; p++) if (texto[p] === '\n') { linea++; ini = p + 1; } };
+  const salida = [];
+  while (pos < n) {
+    let s = 0, j = pos, ultimo = null;
+    const camino = [0];
+    const l0 = linea, c0 = colDe(pos);
+        while (j < n) {
+      const t = mdfa.estados[s].trans[claseDe(cl, texto.charCodeAt(j))];
+      if (t < 0) { eventos.push({ e: 'rechaza', i: j, ch: texto[j], de: s, lexIni: pos }); break; }
+      eventos.push({ e: 'lee', i: j, ch: texto[j], de: s, a: t, lexIni: pos });
+      s = t; j++; camino.push(s);
+      if (mdfa.estados[s].acc) ultimo = { fin: j, tok: mdfa.estados[s].acc.tok, camino: camino.length };
+    }
+    if (j >= n && j > pos) eventos.push({ e: 'finEntrada', i: j, de: s, lexIni: pos });
+    if (!ultimo || ultimo.fin === pos) {
+      const err = 'Error léxico: carácter inesperado \'' + texto[pos] + '\' (línea ' + l0 + ', columna ' + c0 + ')';
+      eventos.push({ e: 'error', i: pos, msg: err });
+      return { fichas: salida, eventos, error: err };
+    }
+    const lex = texto.slice(pos, ultimo.fin);
+    const f = { tok: ultimo.tok, texto: lex, linea: l0, columna: c0, ini: pos, fin: ultimo.fin };
+    salida.push(f);
+    eventos.push({ e: 'emite', f, retrocede: j - ultimo.fin, i: ultimo.fin });
+    adelanta(pos, ultimo.fin);
+    pos = ultimo.fin;
+  }
+  return { fichas: salida, eventos, error: null };
+}
+/* ---- dibujo de grafos de estados (AFN, AFD) en SVG ---- */
+const escSvg = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+function dibujaGrafo(g, o) {
+  /* g = {nodos:[{id,acc,etq}], aristas:[{de,a,etq}], inicio}; o = {resalta:Set, rotulo} */
+  o = o || {};
+  const N = g.nodos.length, R = 15, DX = o.dx || 92, DY = o.dy || 72;
+  const capa = new Array(N).fill(-1); capa[g.inicio] = 0;
+  const q = [g.inicio];
+  const sal = Array.from({ length: N }, () => []);
+  g.aristas.forEach(a => sal[a.de].push(a.a));
+  for (let k = 0; k < q.length; k++) for (const t of sal[q[k]]) if (capa[t] < 0) { capa[t] = capa[q[k]] + 1; q.push(t); }
+  for (let s = 0; s < N; s++) if (capa[s] < 0) capa[s] = 0;
+  const porCapa = new Map();
+  for (let s = 0; s < N; s++) { if (!porCapa.has(capa[s])) porCapa.set(capa[s], []); porCapa.get(capa[s]).push(s); }
+  const nc = Math.max(...capa) + 1;
+  const alto = Math.max(...[...porCapa.values()].map(a => a.length));
+  const X0 = 46, Y0 = 44;
+  const pos = new Array(N);
+  porCapa.forEach((lst, c) => { lst.forEach((s, k) => { pos[s] = { x: X0 + c * DX, y: Y0 + k * DY + (alto - lst.length) * DY / 2 }; }); });
+  const W = X0 + (nc - 1) * DX + 60, H = Y0 + (alto - 1) * DY + 56;
+  const fuente = 'font:11px var(--f-mono),monospace;';
+  let s = `<defs><marker id="${o.marca || 'mg'}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>`;
+  const m = o.marca || 'mg';
+  // agrupar aristas por par
+  const pares = new Map();
+  g.aristas.forEach(a => { const k = a.de + '>' + a.a; if (!pares.has(k)) pares.set(k, { de: a.de, a: a.a, etqs: [] }); pares.get(k).etqs.push(a.etq); });
+  const hayInv = (u, v) => pares.has(v + '>' + u);
+  let capaAlta = 0;
+  pares.forEach(p => {
+    const A = pos[p.de], B = pos[p.a];
+    let etq = [...new Set(p.etqs)].join(' ');
+    const completa = etq;
+    if (etq.length > 16) etq = etq.slice(0, 15) + '…';
+    const eps = etq === 'ε';
+    const est = `fill:none;stroke:var(--muted);stroke-width:1.2;${eps ? 'stroke-dasharray:4 3;' : ''}`;
+    let d, lx, ly;
+    if (p.de === p.a) {
+      d = `M${A.x - 8} ${A.y - R + 2}C${A.x - 22} ${A.y - R - 24} ${A.x + 22} ${A.y - R - 24} ${A.x + 8} ${A.y - R + 2}`;
+      lx = A.x; ly = A.y - R - 20;
+    } else {
+      const dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy);
+      const ux = dx / L, uy = dy / L;
+      const sa = { x: A.x + ux * R, y: A.y + uy * R }, sb = { x: B.x - ux * (R + 2), y: B.y - uy * (R + 2) };
+      const atras = capa[p.a] <= capa[p.de];
+      let curv = 0;
+      if (atras) curv = -(34 + 10 * Math.min(4, Math.abs(capa[p.de] - capa[p.a])));
+      else if (hayInv(p.de, p.a)) curv = 16;
+      else if (capa[p.a] - capa[p.de] > 1) curv = 18 + 8 * (capa[p.a] - capa[p.de]);
+      // control perpendicular
+      const mx = (sa.x + sb.x) / 2 - uy * curv, my = (sa.y + sb.y) / 2 + ux * curv;
+      d = `M${sa.x.toFixed(1)} ${sa.y.toFixed(1)}Q${mx.toFixed(1)} ${my.toFixed(1)} ${sb.x.toFixed(1)} ${sb.y.toFixed(1)}`;
+      lx = (sa.x + 2 * mx + sb.x) / 4; ly = (sa.y + 2 * my + sb.y) / 4;
+    }
+    s += `<path d="${d}" style="${est}" marker-end="url(#${m})"><title>${escSvg(completa)}</title></path>`;
+    s += `<text x="${lx.toFixed(1)}" y="${(ly - 3).toFixed(1)}" text-anchor="middle" style="${fuente}fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">${escSvg(etq)}<title>${escSvg(completa)}</title></text>`;
+  });
+  // nodos
+  g.nodos.forEach((nd, k) => {
+    const P = pos[k], res = o.resalta && o.resalta.has(k);
+    const relleno = res ? 'var(--accent-soft)' : nd.acc ? 'var(--good-soft)' : 'var(--card)';
+    const borde = res ? 'var(--accent)' : nd.acc ? 'var(--good)' : 'var(--muted)';
+    s += `<circle cx="${P.x}" cy="${P.y}" r="${R}" style="fill:${relleno};stroke:${borde};stroke-width:${res ? 2.4 : 1.4}"/>`;
+    if (nd.acc) s += `<circle cx="${P.x}" cy="${P.y}" r="${R - 4}" style="fill:none;stroke:${borde};stroke-width:1.2"/>`;
+    s += `<text x="${P.x}" y="${P.y + 4}" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">${escSvg(nd.etq)}</text>`;
+    if (nd.acc) s += `<text x="${P.x}" y="${P.y + R + 13}" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">${escSvg(nd.acc)}</text>`;
+  });
+  const P0 = pos[g.inicio];
+  s += `<path d="M${P0.x - R - 22} ${P0.y}L${P0.x - R - 2} ${P0.y}" style="fill:none;stroke:var(--muted);stroke-width:1.4" marker-end="url(#${m})"/>`;
+  return { svg: s, ancho: W, alto: H };
+}
+const ivEtq = iv => ivTxt(iv);
+function grafoAFN(afn) {
+  const nodos = afn.estados.map(s => ({ id: s.id, etq: 'q' + s.id, acc: s.acc ? s.acc.tok : null }));
+  const aristas = [];
+  afn.estados.forEach(s => { s.eps.forEach(t => aristas.push({ de: s.id, a: t, etq: 'ε' })); s.tr.forEach(t => aristas.push({ de: s.id, a: t.a, etq: ivEtq(t.iv) })); });
+  return { nodos, aristas, inicio: afn.inicio };
+}
+function grafoDFA(d, pref) {
+  const nodos = d.estados.map(s => ({ id: s.id, etq: (pref || 'D') + s.id, acc: s.acc ? s.acc.tok : null }));
+  const aristas = [];
+  d.estados.forEach(s => {
+    const por = new Map();
+    s.trans.forEach((t, k) => { if (t >= 0) { if (!por.has(t)) por.set(t, []); por.get(t).push(d.clases[k]); } });
+    por.forEach((cls, t) => aristas.push({ de: s.id, a: t, etq: ivEtq(cls) }));
+  });
+  return { nodos, aristas, inicio: 0 };
+}
+/* ===== fin del motor ===== */
+  const ESC=escSvg;
+  const PRE=[
+    ['mini Ceiba: enteros, nombres y siete símbolos',String.raw`ENTERO = [0-9]+
+NOMBRE = [a-z_][a-z0-9_]*
+FLECHA = "->"
+RESTA = "-"
+IGUAL = "=="
+ASIGNA = "="
+MENOR_IGUAL = "<="
+MENOR = "<"`],
+    ['los mismos símbolos bajo un solo nombre SIMBOLO',String.raw`ENTERO = [0-9]+
+NOMBRE = [a-z_][a-z0-9_]*
+SIMBOLO = "->" | "-" | "==" | "=" | "<=" | "<"`],
+    ['solo enteros y nombres',String.raw`ENTERO = [0-9]+
+NOMBRE = [a-z_][a-z0-9_]*`],
+    ['if frente a NOMBRE (el orden decide)',String.raw`IF = "if"
+IN = "in"
+NOMBRE = [a-z]+`],
+    ['cuatro comparaciones en una clase',String.raw`SIMBOLO = "<" | "<=" | ">" | ">="`],
+    ['el ejemplo clásico (a|b)*abb',String.raw`ACEPTA = (a|b)* "abb"`],
+    ['Ceiba completa (los patrones de ceibac)',String.raw`ESPACIO = [ \t\r\n]+
+COMENTARIO = "--" [^\n]*
+ENTERO = [0-9]+
+NOMBRE = [a-z_ß-öø-ÿ] [A-Za-z0-9_'À-ÖØ-öø-ÿ]*
+CONSTRUCTOR = [A-ZÀ-ÖØ-Þ] [A-Za-z0-9_'À-ÖØ-öø-ÿ]*
+VARTIPO = "'" [A-Za-zÀ-ÖØ-öø-ÿ] [A-Za-z0-9_À-ÖØ-öø-ÿ]*
+CADENA = "\"" ( [^"\\] | "\\" . )* "\""
+SIMBOLO = "->" | "::" | ":=" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | [+\-*/%<>^!;,.()\[\]{}=|:]`]
+  ];
+  const sel=q('#l21-pre');
+  PRE.forEach((p,k)=>{const o=document.createElement('option');o.value=k;o.textContent=p[0];sel.appendChild(o);});
+  let D=null;
+  function construir(){
+    const sal=q('#l21-out span');
+    try{
+      const pats=leerPatrones(q('#l21-g').value);
+      D=construirTodo(pats);D.pats=pats;
+    }catch(e){
+      if(!(e instanceof ErrLex))throw e;
+      D=null;q('#l21-v').innerHTML='';q('#l21-n').innerHTML='';sal.innerHTML=`<b class="warn">${ESC(e.message)}</b>`;return false;
+    }
+    return true;
+  }
+  /* recorre un AFD con el lexema más largo; devuelve el recorrido hasta el último estado de aceptación */
+  function correr(a,txt){
+    let s=0,camino=[0],ult=null;
+    for(let j=0;j<txt.length;j++){
+      const t=a.estados[s].trans[claseDe(a.clases,txt.charCodeAt(j))];
+      if(t<0)return {ult,camino,corte:j,vivo:s};
+      s=t;camino.push(s);
+      if(a.estados[s].acc)ult={fin:j+1,tok:a.estados[s].acc.tok,pasos:camino.length};
+    }
+    return {ult,camino,corte:txt.length,vivo:s};
+  }
+  function activosAFN(afn,txt,n){
+    let act=new Set(cierreEps(afn,[afn.inicio]));
+    for(let j=0;j<n;j++){
+      const mov=new Set();
+      act.forEach(s=>afn.estados[s].tr.forEach(t=>{if(contiene(t.iv,txt.charCodeAt(j)))mov.add(t.a);}));
+      act=new Set(cierreEps(afn,[...mov]));
+    }
+    return act;
+  }
+  function tablaMin(a){
+    const usadas=[];
+    a.clases.forEach((c,k)=>{if(a.estados.some(e=>e.trans[k]>=0))usadas.push(k);});
+    let h='<table class="l21-t"><thead><tr><th>estado</th><th>acepta</th>'+usadas.map(k=>`<th>${ESC(ivTxt([a.clases[k]]))}</th>`).join('')+'</tr></thead><tbody>';
+    a.estados.forEach(e=>{
+      h+=`<tr><th>M${e.id}</th><td class="${e.acc?'acc':'vacio'}">${e.acc?ESC(e.acc.tok):'·'}</td>`+usadas.map(k=>`<td class="${e.trans[k]<0?'vacio':''}">${e.trans[k]<0?'·':'M'+e.trans[k]}</td>`).join('')+'</tr>';
+    });
+    return h+'</tbody></table>';
+  }
+  function mostrar(){
+    if(!D)return;
+    const sal=q('#l21-out span'),ver=q('#l21-ver').value,txt=q('#l21-e').value;
+    const nA=D.afn.estados.length,nD=D.dfa.estados.length,nM=D.min.estados.length,K=D.dfa.clases.length;
+    const fund=nD-nM;
+    q('#l21-n').innerHTML=[['afn','AFN: '+nA+' estados'],['afd','AFD: '+nD+' estados'],['min','AFD mínimo: '+nM+' estados'+(fund?' (−'+fund+')':'')],['tabla',K+' clases de caracteres']].map(([m,t])=>`<span class="${m===ver||(ver==='tabla'&&m==='tabla')?'on':''}">${t}</span>`).join('');
+    const r=correr(D.min,txt),rd=correr(D.dfa,txt);
+    const act=r.ult?activosAFN(D.afn,txt,r.ult.fin):new Set();
+    let g,res=new Set(),lim;
+    if(ver==='tabla'){q('#l21-v').innerHTML=tablaMin(D.min);}
+    else{
+      if(ver==='afn'){g=grafoAFN(D.afn);res=act;lim=70;}
+      else if(ver==='afd'){g=grafoDFA(D.dfa,'D');res=new Set(rd.camino.slice(0,(rd.ult?rd.ult.pasos:1)));lim=80;}
+      else{g=grafoDFA(D.min,'M');res=new Set(r.camino.slice(0,(r.ult?r.ult.pasos:1)));lim=80;}
+      if(g.nodos.length>lim)q('#l21-v').innerHTML=`<p class="hint">Este autómata tiene ${g.nodos.length} estados: es demasiado grande para dibujarlo aquí. Mira la tabla de transiciones o prueba con menos patrones.</p>`;
+      else{
+        const d=dibujaGrafo(g,{resalta:res,marca:'l21m'});
+        q('#l21-v').innerHTML=`<svg viewBox="0 0 ${d.ancho} ${d.alto}" width="${d.ancho}" height="${d.alto}" role="img" aria-label="${ESC(ver==='afn'?'AFN de Thompson':ver==='afd'?'AFD de subconjuntos':'AFD mínimo')} con ${g.nodos.length} estados">${d.svg}</svg>`;
+      }
+    }
+    // lectura
+    let m='';
+    const nombres=D.pats.map(p=>p.nombre).join(', ');
+    m+=`${D.pats.length===1?'El patrón':'Los '+D.pats.length+' patrones'} (${ESC(nombres.length>70?nombres.slice(0,70)+'…':nombres)}) ${D.pats.length===1?'da':'dan'} un AFN de <b>${nA}</b> estados; los subconjuntos lo llevan a un AFD de <b>${nD}</b> y Hopcroft a uno mínimo de <b>${nM}</b>${fund?`: fundió ${fund} estado${fund>1?'s que se comportaban':' que se comportaba'} igual`:': ya era mínimo'}. `;
+    if(!txt)m+='Escribe una cadena para ver el recorrido.';
+    else if(!r.ult){
+      m+=`<b class="warn">Ningún patrón reconoce el comienzo de «${ESC(txt)}»</b>: el escáner daría un error léxico en el primer carácter.`;
+    }else{
+      const lex=txt.slice(0,r.ult.fin),resto=txt.slice(r.ult.fin);
+      m+=`Con «${ESC(txt)}» el AFD mínimo recorre ${r.camino.slice(0,r.ult.pasos).map(s=>'M'+s).join(' → ')} y acepta <b class="ok">${ESC(r.ult.tok)}</b> con el lexema «${ESC(lex)}»`;
+      if(resto){
+        if(r.corte<txt.length)m+=`; se detiene porque desde M${r.vivo} no hay transición con «${ESC(txt[r.corte])}»`;
+        if(r.corte>r.ult.fin)m+=`; leyó hasta «${ESC(txt.slice(0,r.corte))}», pero el último estado de aceptación fue el de «${ESC(lex)}», así que retrocede`;
+        m+=`. Queda «${ESC(resto)}» para la ficha siguiente.`;
+      }else m+='.';
+      if(ver==='afn')m+=` Estados activos del AFN al terminar: ${[...act].map(s=>'q'+s).join(', ')}.`;
+    }
+    sal.innerHTML=m;
+  }
+  function cambiaPatrones(){if(construir())mostrar();}
+  sel.addEventListener('change',()=>{q('#l21-g').value=PRE[sel.value][1];if(PRE[sel.value][0].startsWith('if frente'))q('#l21-e').value='ifx';else if(PRE[sel.value][0].startsWith('el ejemplo'))q('#l21-e').value='abababb';else if(PRE[sel.value][0].startsWith('Ceiba completa'))q('#l21-e').value='filter<=x';else q('#l21-e').value='->x';cambiaPatrones();});
+  q('#l21-g').addEventListener('input',cambiaPatrones);
+  q('#l21-ver').addEventListener('change',mostrar);
+  q('#l21-e').addEventListener('input',mostrar);
+  q('#l21-g').value=PRE[0][1];
+  cambiaPatrones();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="02-lab-2"]');
+  const q=s=>raiz.querySelector(s);
+  /* ================= Errores y utilidades ================= */
+class CeibaError extends Error {
+  constructor(msg, fase) { super(msg); this.fase = fase || 'ejecucion'; }
+}
+const fallo = (m, fase) => { throw new CeibaError(m, fase); };
+
+/* ================= Léxico (cap. 2) ================= */
+const RESERVADAS = new Set(['let', 'rec', 'in', 'fun', 'if', 'then', 'else', 'match', 'with', 'type', 'of',
+  'true', 'false', 'not', 'ref', 'effect', 'perform', 'handle', 'return', 'module', 'struct', 'end', 'sig', 'val', 'macro']);
+const SIMBOLOS2 = ['->', '::', ':=', '==', '!=', '<=', '>=', '&&', '||'];
+const SIMBOLOS1 = '+-*/%<>^!;,.()[]{}=|:';
+
+/* lexico(texto) -> fichas {clase, texto, linea, columna}. Clases: ENTERO, NOMBRE, CONSTRUCTOR, RESERVADA,
+   SIMBOLO, SEP, FIN (más CADENA y VARTIPO, que ceibac solo reconoce para rechazarlas o para anotaciones). */
+function lexico(texto) {
+  const fichas = [];
+  const n = texto.length;
+  let i = 0, linea = 1, inicioLinea = 0, prof = 0;
+  const empuja = (clase, t, col, ln) => {
+    if (col === 1 && prof === 0 && fichas.length > 0) fichas.push({ clase: 'SEP', texto: '', linea: ln, columna: 1 });
+    fichas.push({ clase, texto: t, linea: ln, columna: col });
+  };
+  while (i < n) {
+    const c = texto[i];
+    if (c === '\n') { linea++; i++; inicioLinea = i; continue; }
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '-' && texto[i + 1] === '-') { while (i < n && texto[i] !== '\n') i++; continue; }
+    const col = i - inicioLinea + 1;
+    if (/[0-9]/.test(c)) {
+      let j = i; while (j < n && /[0-9]/.test(texto[j])) j++;
+      empuja('ENTERO', texto.slice(i, j), col, linea); i = j; continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      while (j < n && texto[j] !== '"') { if (texto[j] === '\\') j++; j++; }
+      if (j >= n) fallo("Error léxico: cadena sin cerrar (línea " + linea + ', columna ' + col + ')', 'lexico');
+      empuja('CADENA', texto.slice(i, j + 1), col, linea); i = j + 1; continue;
+    }
+    if (/[\p{L}_]/u.test(c)) {
+      let j = i; while (j < n && /[\p{L}\p{N}_']/u.test(texto[j])) j++;
+      const w = texto.slice(i, j); i = j;
+      const clase = RESERVADAS.has(w) ? 'RESERVADA' : /^\p{Lu}/u.test(w) ? 'CONSTRUCTOR' : 'NOMBRE';
+      empuja(clase, w, col, linea); continue;
+    }
+    if (c === "'" && /\p{L}/u.test(texto[i + 1] || '')) {
+      let j = i + 1; while (j < n && /[\p{L}\p{N}_]/u.test(texto[j])) j++;
+      empuja('VARTIPO', texto.slice(i, j), col, linea); i = j; continue;
+    }
+    const dos = texto.slice(i, i + 2);
+    if (SIMBOLOS2.includes(dos)) { empuja('SIMBOLO', dos, col, linea); i += 2; continue; }
+    if (SIMBOLOS1.includes(c)) {
+      empuja('SIMBOLO', c, col, linea); i++;
+      if ('([{'.includes(c)) prof++; else if (')]}'.includes(c) && prof > 0) prof--;
+      continue;
+    }
+    fallo("Error léxico: carácter inesperado '" + c + "' (línea " + linea + ', columna ' + col + ')', 'lexico');
+  }
+  fichas.push({ clase: 'FIN', texto: '', linea, columna: i - inicioLinea + 1 });
+  return fichas;
+}
+  /* ===== Motor léxico: expresiones regulares, Thompson, subconjuntos, Hopcroft, grafos y escáner ===== */
+class ErrLex extends Error {}
+const MAXC = 0xFFFF;
+function normIv(iv) {
+  const a = iv.map(x => [x[0], x[1]]).sort((p, q) => p[0] - q[0]);
+  const out = [];
+  for (const x of a) {
+    if (out.length && x[0] <= out[out.length - 1][1] + 1) out[out.length - 1][1] = Math.max(out[out.length - 1][1], x[1]);
+    else out.push([x[0], x[1]]);
+  }
+  return out;
+}
+function compIv(iv) {
+  const a = normIv(iv), out = [];
+  let p = 0;
+  for (const x of a) { if (x[0] > p) out.push([p, x[0] - 1]); p = x[1] + 1; }
+  if (p <= MAXC) out.push([p, MAXC]);
+  return out;
+}
+const chrTxt = c => c === 32 ? '␣' : c === 10 ? '\\n' : c === 9 ? '\\t' : c === 13 ? '\\r' : c < 32 ? '\\x' + c.toString(16) : String.fromCharCode(c);
+function ivTxt(iv) {
+  const a = normIv(iv);
+  if (!a.length) return '∅';
+  const cubre = a.reduce((s, x) => s + x[1] - x[0] + 1, 0);
+  if (cubre > 0x8000 && a.length > 1 || (a.length === 1 && a[0][0] === 0 && a[0][1] === MAXC)) {
+    const c = compIv(a);
+    return c.length ? 'no ' + ivTxt(c) : 'cualquiera';
+  }
+  return a.map(x => x[0] === x[1] ? chrTxt(x[0]) : x[1] <= x[0] + 2 ? Array.from({ length: x[1] - x[0] + 1 }, (_, k) => chrTxt(x[0] + k)).join('') : chrTxt(x[0]) + '-' + chrTxt(x[1])).join('');
+}
+/* ---- analizador de expresiones regulares: a | b, ab, a* a+ a?, (a), [a-z] [^x], "texto", \d \n \t, . ---- */
+function parseRegex(src, nombre) {
+  let i = 0;
+  const err = (m) => { throw new ErrLex('Patrón ' + nombre + ': ' + m + ' (posición ' + (i + 1) + ')'); };
+  const esc = (c) => c === 'n' ? 10 : c === 't' ? 9 : c === 'r' ? 13 : c.charCodeAt(0);
+  const ESPECIALES = '|*+?()[]".\\';
+  function alt() {
+    const ramas = [cat()];
+    while (src[i] === '|') { i++; ramas.push(cat()); }
+    return ramas.length === 1 ? ramas[0] : { t: 'alt', a: ramas };
+  }
+  function cat() {
+    const xs = [];
+    for (;;) {
+      while (src[i] === ' ') i++;
+      if (i >= src.length || src[i] === '|' || src[i] === ')') break;
+      xs.push(post());
+    }
+    if (!xs.length) err('hay una alternativa vacía; escribe algo entre las barras o usa ? para lo opcional');
+    return xs.length === 1 ? xs[0] : { t: 'cat', a: xs };
+  }
+  function post() {
+    let x = atomo();
+    for (;;) {
+      while (src[i] === ' ') i++;
+      const c = src[i];
+      if (c === '*') { i++; x = { t: 'star', x }; }
+      else if (c === '+') { i++; x = { t: 'plus', x }; }
+      else if (c === '?') { i++; x = { t: 'opt', x }; }
+      else break;
+    }
+    return x;
+  }
+  function atomo() {
+    const c = src[i];
+    if (c === '(') {
+      i++; const x = alt();
+      if (src[i] !== ')') err('falta cerrar el paréntesis');
+      i++; return x;
+    }
+    if (c === '[') return clase();
+    if (c === '"') {
+      i++; const xs = [];
+      while (i < src.length && src[i] !== '"') {
+        if (src[i] === '\\' && i + 1 < src.length) { i++; xs.push({ t: 'set', iv: [[esc(src[i]), esc(src[i])]] }); }
+        else xs.push({ t: 'set', iv: [[src.charCodeAt(i), src.charCodeAt(i)]] });
+        i++;
+      }
+      if (src[i] !== '"') err('falta cerrar las comillas');
+      i++;
+      if (!xs.length) err('las comillas están vacías');
+      return xs.length === 1 ? xs[0] : { t: 'cat', a: xs };
+    }
+    if (c === '.') { i++; return { t: 'set', iv: compIv([[10, 10]]) }; }
+    if (c === '\\') {
+      i++;
+      if (i >= src.length) err('la barra invertida quedó sola al final');
+      const d = src[i++];
+      if (d === 'd') return { t: 'set', iv: [[48, 57]] };
+      return { t: 'set', iv: [[esc(d), esc(d)]] };
+    }
+    if (c === '*' || c === '+' || c === '?') err('«' + c + '» no tiene nada a la izquierda');
+    if (c === ']') err('«]» sin su «[»');
+    i++;
+    return { t: 'set', iv: [[c.charCodeAt(0), c.charCodeAt(0)]] };
+  }
+  function clase() {
+    i++; let neg = false;
+    if (src[i] === '^') { neg = true; i++; }
+    const ivs = [];
+    const lee = () => {
+      if (i >= src.length) err('falta cerrar el corchete');
+      if (src[i] === '\\') {
+        i++; if (i >= src.length) err('falta cerrar el corchete');
+        const d = src[i++];
+        if (d === 'd') return 'd';
+        return esc(d);
+      }
+      return src.charCodeAt(i++);
+    };
+    while (src[i] !== ']') {
+      const a = lee();
+      if (a === 'd') { ivs.push([48, 57]); continue; }
+      if (src[i] === '-' && src[i + 1] !== ']' && i + 1 < src.length) {
+        i++; const b = lee();
+        if (b === 'd' || b < a) err('el rango «' + chrTxt(a) + '-' + (b === 'd' ? '\\d' : chrTxt(b)) + '» está al revés');
+        ivs.push([a, b]);
+      } else ivs.push([a, a]);
+    }
+    i++;
+    if (!ivs.length) err('la clase está vacía');
+    return { t: 'set', iv: neg ? compIv(ivs) : normIv(ivs) };
+  }
+  const x = alt();
+  if (i < src.length) err(src[i] === ')' ? '«)» sin su «(»' : 'sobra «' + src[i] + '»');
+  return x;
+}
+/* ---- Thompson: cada pieza se construye a partir de un estado de entrada y devuelve su estado de salida ---- */
+function thompson(patrones) {
+  const est = [];
+  const nuevo = () => { est.push({ id: est.length, eps: [], tr: [], acc: null }); return est[est.length - 1]; };
+  function construye(x, ini) {
+    switch (x.t) {
+      case 'set': { const f = nuevo(); ini.tr.push({ iv: x.iv, a: f.id }); return f; }
+      case 'cat': { let m = ini; for (const y of x.a) m = construye(y, m); return m; }
+      case 'alt': {
+        const fines = x.a.map(y => { const s = nuevo(); ini.eps.push(s.id); return construye(y, s); });
+        const f = nuevo(); fines.forEach(e => e.eps.push(f.id)); return f;
+      }
+      case 'star': {
+        const s = nuevo(); ini.eps.push(s.id); const e = construye(x.x, s); const f = nuevo();
+        ini.eps.push(f.id); e.eps.push(s.id); e.eps.push(f.id); return f;
+      }
+      case 'plus': {
+        const s = nuevo(); ini.eps.push(s.id); const e = construye(x.x, s); const f = nuevo();
+        e.eps.push(s.id); e.eps.push(f.id); return f;
+      }
+      case 'opt': {
+        const s = nuevo(); ini.eps.push(s.id); const e = construye(x.x, s); const f = nuevo();
+        ini.eps.push(f.id); e.eps.push(f.id); return f;
+      }
+    }
+  }
+  const inicio = nuevo();
+  const porPatron = [];
+  patrones.forEach((p, k) => {
+    const antes = est.length;
+    const s = nuevo(); inicio.eps.push(s.id);
+    const f = construye(p.ast, s);
+    f.acc = { tok: p.nombre, prio: k };
+    porPatron.push({ nombre: p.nombre, estados: est.length - antes });
+  });
+  return { estados: est, inicio: 0, porPatron };
+}
+/* ---- clases de caracteres: los intervalos entre todos los límites que aparecen en el AFN ---- */
+function clasesDe(afn) {
+  const pts = new Set([0, MAXC + 1]);
+  afn.estados.forEach(s => s.tr.forEach(t => t.iv.forEach(x => { pts.add(x[0]); pts.add(x[1] + 1); })));
+  const a = [...pts].sort((p, q) => p - q), cl = [];
+  for (let k = 0; k + 1 < a.length; k++) cl.push([a[k], a[k + 1] - 1]);
+  return cl;
+}
+const contiene = (iv, c) => iv.some(x => x[0] <= c && c <= x[1]);
+function cierreEps(afn, conj) {
+  const vis = new Set(conj), pila = [...conj];
+  while (pila.length) { const s = pila.pop(); for (const e of afn.estados[s].eps) if (!vis.has(e)) { vis.add(e); pila.push(e); } }
+  return [...vis].sort((p, q) => p - q);
+}
+/* ---- construcción de subconjuntos ---- */
+function subconjuntos(afn) {
+  const cl = clasesDe(afn);
+  const ini = cierreEps(afn, [afn.inicio]);
+  const clave = s => s.join(',');
+  const dfa = [{ id: 0, nfa: ini, trans: new Array(cl.length).fill(-1), tok: null }];
+  const idx = new Map([[clave(ini), 0]]);
+  const aceptacion = (conj) => {
+    let mejor = null;
+    conj.forEach(s => { const a = afn.estados[s].acc; if (a && (!mejor || a.prio < mejor.prio)) mejor = a; });
+    return mejor;
+  };
+  dfa[0].acc = aceptacion(ini);
+  for (let d = 0; d < dfa.length; d++) {
+    cl.forEach((c, k) => {
+      const mov = new Set();
+      dfa[d].nfa.forEach(s => afn.estados[s].tr.forEach(t => { if (contiene(t.iv, c[0])) mov.add(t.a); }));
+      if (!mov.size) return;
+      const U = cierreEps(afn, [...mov]);
+      const key = clave(U);
+      if (!idx.has(key)) { idx.set(key, dfa.length); dfa.push({ id: dfa.length, nfa: U, trans: new Array(cl.length).fill(-1), tok: null, acc: aceptacion(U) }); }
+      dfa[d].trans[k] = idx.get(key);
+    });
+  }
+  return { estados: dfa, clases: cl };
+}
+/* ---- Hopcroft: refinar la partición, mirando solo el bloque más pequeño de cada división ---- */
+function hopcroft(dfa) {
+  const n = dfa.estados.length, K = dfa.clases.length;
+  const SUM = n; // estado sumidero, solo para completar la función
+  const delta = (s, c) => { if (s === SUM) return SUM; const t = dfa.estados[s].trans[c]; return t < 0 ? SUM : t; };
+  const total = n + 1;
+  const marca = s => s === SUM ? '\0' : (dfa.estados[s].acc ? dfa.estados[s].acc.tok : '\0');
+  const grupos = new Map();
+  for (let s = 0; s < total; s++) { const m = marca(s); if (!grupos.has(m)) grupos.set(m, []); grupos.get(m).push(s); }
+  let P = [...grupos.values()].map(b => new Set(b));
+  const traza = [{ paso: 'inicial', particion: P.map(b => [...b]) }];
+  const inv = [];
+  for (let c = 0; c < K; c++) { inv.push(Array.from({ length: total }, () => [])); for (let s = 0; s < total; s++) inv[c][delta(s, c)].push(s); }
+  let W = P.slice();
+  let divisiones = 0;
+  while (W.length) {
+    const A = W.pop();
+    for (let c = 0; c < K; c++) {
+      const X = new Set();
+      A.forEach(t => inv[c][t].forEach(s => X.add(s)));
+      if (!X.size) continue;
+      const nuevaP = [];
+      for (const Y of P) {
+        const I = new Set(), D = new Set();
+        Y.forEach(s => (X.has(s) ? I : D).add(s));
+        if (I.size && D.size) {
+          nuevaP.push(I, D); divisiones++;
+          const w = W.findIndex(b => b === Y);
+          if (w >= 0) { W.splice(w, 1, I, D); } else W.push(I.size <= D.size ? I : D);
+          traza.push({ paso: 'divide por la clase ' + ivTxt([dfa.clases[c]]), particion: null, I: [...I], D: [...D] });
+        } else nuevaP.push(Y);
+      }
+      P = nuevaP;
+      // actualizar las referencias de W a los bloques viejos ya fue hecho arriba
+    }
+  }
+  // bloques: dejar fuera el del sumidero
+  const bloqueDe = new Array(total).fill(-1);
+  P.forEach((b, k) => b.forEach(s => { bloqueDe[s] = k; }));
+  const muerto = bloqueDe[SUM];
+  // renumerar por orden de descubrimiento desde el inicio
+  const orden = new Map();
+  const cola = [bloqueDe[0]]; orden.set(bloqueDe[0], 0);
+  const rep = new Array(P.length).fill(-1);
+  P.forEach((b, k) => { rep[k] = Math.min(...[...b].filter(s => s !== SUM)); });
+  const min = [];
+  for (let q = 0; q < cola.length; q++) {
+    const k = cola[q]; const r = rep[k];
+    const e = { id: orden.get(k), miembros: [...P[k]].filter(s => s !== SUM).sort((a, b) => a - b), trans: new Array(K).fill(-1), acc: dfa.estados[r].acc };
+    for (let c = 0; c < K; c++) {
+      const t = bloqueDe[delta(r, c)];
+      if (t === muerto) continue;
+      if (!orden.has(t)) { orden.set(t, cola.length); cola.push(t); }
+      e.trans[c] = orden.get(t);
+    }
+    min.push(e);
+  }
+  return { estados: min, clases: dfa.clases, divisiones, traza, sumidero: SUM };
+}
+/* Moore (para comprobar que Hopcroft da el mismo número de estados) */
+function mooreCuenta(dfa) {
+  const n = dfa.estados.length, K = dfa.clases.length, SUM = n;
+  const delta = (s, c) => s === SUM ? SUM : (dfa.estados[s].trans[c] < 0 ? SUM : dfa.estados[s].trans[c]);
+  let col = Array.from({ length: n + 1 }, (_, s) => s === SUM ? '\0' : (dfa.estados[s].acc ? dfa.estados[s].acc.tok : '\0'));
+  let cuantos = new Set(col).size;
+  for (;;) {
+    const sig = col.map((c, s) => c + '|' + Array.from({ length: K }, (_, k) => col[delta(s, k)]).join(','));
+    const m = new Map(); const nuevo = sig.map(x => { if (!m.has(x)) m.set(x, m.size); return m.get(x); });
+    col = nuevo;
+    if (m.size === cuantos) { cuantos = m.size; break; }
+    cuantos = m.size;
+  }
+  return cuantos - 1; // sin el bloque del sumidero
+}
+function construirTodo(patrones) {
+  const afn = thompson(patrones);
+  const dfa = subconjuntos(afn);
+  const min = hopcroft(dfa);
+  return { afn, dfa, min };
+}
+/* ---- leer la lista de patrones: «NOMBRE = expresión», uno por línea ---- */
+function leerPatrones(texto) {
+  const pats = [];
+  texto.split('\n').forEach((ln, k) => {
+    const t = ln.trim();
+    if (!t || t[0] === '#') return;
+    const m = ln.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$/);
+    if (!m) throw new ErrLex('Línea ' + (k + 1) + ': escribe «NOMBRE = expresión regular»');
+    pats.push({ nombre: m[1], fuente: m[2], ast: parseRegex(m[2], m[1]) });
+  });
+  if (!pats.length) throw new ErrLex('Escribe al menos un patrón, por ejemplo  ENTERO = [0-9]+');
+  return pats;
+}
+/* ---- escáner por el AFD mínimo: el lexema más largo ---- */
+function claseDe(cl, c) {
+  let lo = 0, hi = cl.length - 1;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (cl[m][1] < c) lo = m + 1; else hi = m; }
+  return lo;
+}
+function escanearAFD(mdfa, texto) {
+  const cl = mdfa.clases, n = texto.length;
+  const eventos = [];
+  let pos = 0, linea = 1, ini = 0;
+  const colDe = (p) => p - ini + 1;
+  const adelanta = (de, hasta) => { for (let p = de; p < hasta; p++) if (texto[p] === '\n') { linea++; ini = p + 1; } };
+  const salida = [];
+  while (pos < n) {
+    let s = 0, j = pos, ultimo = null;
+    const camino = [0];
+    const l0 = linea, c0 = colDe(pos);
+        while (j < n) {
+      const t = mdfa.estados[s].trans[claseDe(cl, texto.charCodeAt(j))];
+      if (t < 0) { eventos.push({ e: 'rechaza', i: j, ch: texto[j], de: s, lexIni: pos }); break; }
+      eventos.push({ e: 'lee', i: j, ch: texto[j], de: s, a: t, lexIni: pos });
+      s = t; j++; camino.push(s);
+      if (mdfa.estados[s].acc) ultimo = { fin: j, tok: mdfa.estados[s].acc.tok, camino: camino.length };
+    }
+    if (j >= n && j > pos) eventos.push({ e: 'finEntrada', i: j, de: s, lexIni: pos });
+    if (!ultimo || ultimo.fin === pos) {
+      const err = 'Error léxico: carácter inesperado \'' + texto[pos] + '\' (línea ' + l0 + ', columna ' + c0 + ')';
+      eventos.push({ e: 'error', i: pos, msg: err });
+      return { fichas: salida, eventos, error: err };
+    }
+    const lex = texto.slice(pos, ultimo.fin);
+    const f = { tok: ultimo.tok, texto: lex, linea: l0, columna: c0, ini: pos, fin: ultimo.fin };
+    salida.push(f);
+    eventos.push({ e: 'emite', f, retrocede: j - ultimo.fin, i: ultimo.fin });
+    adelanta(pos, ultimo.fin);
+    pos = ultimo.fin;
+  }
+  return { fichas: salida, eventos, error: null };
+}
+/* ---- dibujo de grafos de estados (AFN, AFD) en SVG ---- */
+const escSvg = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+function dibujaGrafo(g, o) {
+  /* g = {nodos:[{id,acc,etq}], aristas:[{de,a,etq}], inicio}; o = {resalta:Set, rotulo} */
+  o = o || {};
+  const N = g.nodos.length, R = 15, DX = o.dx || 92, DY = o.dy || 72;
+  const capa = new Array(N).fill(-1); capa[g.inicio] = 0;
+  const q = [g.inicio];
+  const sal = Array.from({ length: N }, () => []);
+  g.aristas.forEach(a => sal[a.de].push(a.a));
+  for (let k = 0; k < q.length; k++) for (const t of sal[q[k]]) if (capa[t] < 0) { capa[t] = capa[q[k]] + 1; q.push(t); }
+  for (let s = 0; s < N; s++) if (capa[s] < 0) capa[s] = 0;
+  const porCapa = new Map();
+  for (let s = 0; s < N; s++) { if (!porCapa.has(capa[s])) porCapa.set(capa[s], []); porCapa.get(capa[s]).push(s); }
+  const nc = Math.max(...capa) + 1;
+  const alto = Math.max(...[...porCapa.values()].map(a => a.length));
+  const X0 = 46, Y0 = 44;
+  const pos = new Array(N);
+  porCapa.forEach((lst, c) => { lst.forEach((s, k) => { pos[s] = { x: X0 + c * DX, y: Y0 + k * DY + (alto - lst.length) * DY / 2 }; }); });
+  const W = X0 + (nc - 1) * DX + 60, H = Y0 + (alto - 1) * DY + 56;
+  const fuente = 'font:11px var(--f-mono),monospace;';
+  let s = `<defs><marker id="${o.marca || 'mg'}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>`;
+  const m = o.marca || 'mg';
+  // agrupar aristas por par
+  const pares = new Map();
+  g.aristas.forEach(a => { const k = a.de + '>' + a.a; if (!pares.has(k)) pares.set(k, { de: a.de, a: a.a, etqs: [] }); pares.get(k).etqs.push(a.etq); });
+  const hayInv = (u, v) => pares.has(v + '>' + u);
+  let capaAlta = 0;
+  pares.forEach(p => {
+    const A = pos[p.de], B = pos[p.a];
+    let etq = [...new Set(p.etqs)].join(' ');
+    const completa = etq;
+    if (etq.length > 16) etq = etq.slice(0, 15) + '…';
+    const eps = etq === 'ε';
+    const est = `fill:none;stroke:var(--muted);stroke-width:1.2;${eps ? 'stroke-dasharray:4 3;' : ''}`;
+    let d, lx, ly;
+    if (p.de === p.a) {
+      d = `M${A.x - 8} ${A.y - R + 2}C${A.x - 22} ${A.y - R - 24} ${A.x + 22} ${A.y - R - 24} ${A.x + 8} ${A.y - R + 2}`;
+      lx = A.x; ly = A.y - R - 20;
+    } else {
+      const dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy);
+      const ux = dx / L, uy = dy / L;
+      const sa = { x: A.x + ux * R, y: A.y + uy * R }, sb = { x: B.x - ux * (R + 2), y: B.y - uy * (R + 2) };
+      const atras = capa[p.a] <= capa[p.de];
+      let curv = 0;
+      if (atras) curv = -(34 + 10 * Math.min(4, Math.abs(capa[p.de] - capa[p.a])));
+      else if (hayInv(p.de, p.a)) curv = 16;
+      else if (capa[p.a] - capa[p.de] > 1) curv = 18 + 8 * (capa[p.a] - capa[p.de]);
+      // control perpendicular
+      const mx = (sa.x + sb.x) / 2 - uy * curv, my = (sa.y + sb.y) / 2 + ux * curv;
+      d = `M${sa.x.toFixed(1)} ${sa.y.toFixed(1)}Q${mx.toFixed(1)} ${my.toFixed(1)} ${sb.x.toFixed(1)} ${sb.y.toFixed(1)}`;
+      lx = (sa.x + 2 * mx + sb.x) / 4; ly = (sa.y + 2 * my + sb.y) / 4;
+    }
+    s += `<path d="${d}" style="${est}" marker-end="url(#${m})"><title>${escSvg(completa)}</title></path>`;
+    s += `<text x="${lx.toFixed(1)}" y="${(ly - 3).toFixed(1)}" text-anchor="middle" style="${fuente}fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">${escSvg(etq)}<title>${escSvg(completa)}</title></text>`;
+  });
+  // nodos
+  g.nodos.forEach((nd, k) => {
+    const P = pos[k], res = o.resalta && o.resalta.has(k);
+    const relleno = res ? 'var(--accent-soft)' : nd.acc ? 'var(--good-soft)' : 'var(--card)';
+    const borde = res ? 'var(--accent)' : nd.acc ? 'var(--good)' : 'var(--muted)';
+    s += `<circle cx="${P.x}" cy="${P.y}" r="${R}" style="fill:${relleno};stroke:${borde};stroke-width:${res ? 2.4 : 1.4}"/>`;
+    if (nd.acc) s += `<circle cx="${P.x}" cy="${P.y}" r="${R - 4}" style="fill:none;stroke:${borde};stroke-width:1.2"/>`;
+    s += `<text x="${P.x}" y="${P.y + 4}" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--ink)">${escSvg(nd.etq)}</text>`;
+    if (nd.acc) s += `<text x="${P.x}" y="${P.y + R + 13}" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--good)">${escSvg(nd.acc)}</text>`;
+  });
+  const P0 = pos[g.inicio];
+  s += `<path d="M${P0.x - R - 22} ${P0.y}L${P0.x - R - 2} ${P0.y}" style="fill:none;stroke:var(--muted);stroke-width:1.4" marker-end="url(#${m})"/>`;
+  return { svg: s, ancho: W, alto: H };
+}
+const ivEtq = iv => ivTxt(iv);
+function grafoAFN(afn) {
+  const nodos = afn.estados.map(s => ({ id: s.id, etq: 'q' + s.id, acc: s.acc ? s.acc.tok : null }));
+  const aristas = [];
+  afn.estados.forEach(s => { s.eps.forEach(t => aristas.push({ de: s.id, a: t, etq: 'ε' })); s.tr.forEach(t => aristas.push({ de: s.id, a: t.a, etq: ivEtq(t.iv) })); });
+  return { nodos, aristas, inicio: afn.inicio };
+}
+function grafoDFA(d, pref) {
+  const nodos = d.estados.map(s => ({ id: s.id, etq: (pref || 'D') + s.id, acc: s.acc ? s.acc.tok : null }));
+  const aristas = [];
+  d.estados.forEach(s => {
+    const por = new Map();
+    s.trans.forEach((t, k) => { if (t >= 0) { if (!por.has(t)) por.set(t, []); por.get(t).push(d.clases[k]); } });
+    por.forEach((cls, t) => aristas.push({ de: s.id, a: t, etq: ivEtq(cls) }));
+  });
+  return { nodos, aristas, inicio: 0 };
+}
+/* ===== fin del motor ===== */
+  const ESC=escSvg;
+  const PATRONES=String.raw`ESPACIO = [ \t\r\n]+
+COMENTARIO = "--" [^\n]*
+ENTERO = [0-9]+
+NOMBRE = [a-z_ß-öø-ÿ] [A-Za-z0-9_'À-ÖØ-öø-ÿ]*
+CONSTRUCTOR = [A-ZÀ-ÖØ-Þ] [A-Za-z0-9_'À-ÖØ-öø-ÿ]*
+VARTIPO = "'" [A-Za-zÀ-ÖØ-öø-ÿ] [A-Za-z0-9_À-ÖØ-öø-ÿ]*
+CADENA = "\"" ( [^"\\] | "\\" . )* "\""
+SIMBOLO = "->" | "::" | ":=" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | [+\-*/%<>^!;,.()\[\]{}=|:]`;
+  const AFD=construirTodo(leerPatrones(PATRONES)).min;
+  const PRIMOS=`-- primos.ceiba, versión 1.0
+let rec filter p xs =
+  match xs with
+  | [] -> []
+  | x :: resto -> if p x then x :: filter p resto else filter p resto
+
+let rec rango a b =
+  if a > b then [] else a :: rango (a + 1) b
+
+let es_primo n =
+  let rec sin_divisor d =
+    if d * d > n then true
+    else if n % d == 0 then false
+    else sin_divisor (d + 1)
+  in n >= 2 && sin_divisor 2
+
+filter es_primo (rango 1 30)
+`;
+  const PRE=[
+    ['primos.ceiba (versión 1.0)',PRIMOS],
+    ['operadores que se pegan y un comentario','a<=b - 1 :: [] -- esto se descarta\nx == y != z -> w'],
+    ['palabras reservadas contra nombres','if iff then ifx else _if'],
+    ['una declaración por línea (la regla de la columna 1)','let a = 1\nlet b =\n  2\nlet c = (3 +\n4)\nc'],
+    ['un carácter que Ceiba no conoce','let x = 3 @ 4']
+  ];
+  const sel=q('#l22-pre');
+  PRE.forEach((p,k)=>{const o=document.createElement('option');o.value=k;o.textContent=p[0];sel.appendChild(o);});
+  const RES=new Set(['let','rec','in','fun','if','then','else','match','with','type','of','true','false','not','ref','effect','perform','handle','return','module','struct','end','sig','val','macro']);
+  let E=null,idx=-1;
+  const visible=c=>c==='\n'?'↵':c===' '?'␣':c==='\t'?'⇥':c==='\r'?'⏎':c;
+  /* convierte las fichas del autómata en las fichas de ceibac: reclasifica y agrega SEP y FIN */
+  function finales(res,texto){
+    const out=[];let prof=0;
+    for(const f of res.fichas){
+      if(f.tok==='ESPACIO'||f.tok==='COMENTARIO')continue;
+      let clase=f.tok;
+      if(clase==='NOMBRE'&&RES.has(f.texto))clase='RESERVADA';
+      if(f.columna===1&&prof===0&&out.length>0)out.push({clase:'SEP',texto:'',linea:f.linea,columna:1});
+      out.push({clase,texto:f.texto,linea:f.linea,columna:f.columna});
+      if(clase==='SIMBOLO'){if('([{'.includes(f.texto))prof++;else if(')]}'.includes(f.texto)&&prof>0)prof--;}
+    }
+    return out;
+  }
+  function preparar(){
+    const texto=q('#l22-g').value.replace(/\r/g,'');
+    const r=escanearAFD(AFD,texto);
+    // estado de la pantalla después de cada evento
+    const vistas=[];let camino=[0],lexIni=0,estado=0,pos=0,hechas=[];
+    r.eventos.forEach(ev=>{
+      let msg='',emitida=null;
+      if(ev.e==='lee'){
+        const s=AFD.estados[ev.a];
+        camino.push(ev.a);estado=ev.a;pos=ev.i+1;lexIni=ev.lexIni;
+        msg=`Lee «${ESC(visible(ev.ch))}» y pasa de M${ev.de} a M${ev.a}.`+(s.acc?` M${ev.a} acepta <b>${ESC(s.acc.tok)}</b>: es el lexema más largo visto hasta ahora.`:` M${ev.a} no acepta todavía.`);
+      }else if(ev.e==='rechaza'){
+        estado=ev.de;pos=ev.i;lexIni=ev.lexIni;
+        msg=`Desde M${ev.de} no hay transición con «${ESC(visible(ev.ch))}»: el autómata se detiene.`;
+      }else if(ev.e==='finEntrada'){
+        estado=ev.de;pos=ev.i;lexIni=ev.lexIni;
+        msg=`Se acabó el texto en M${ev.de}.`;
+      }else if(ev.e==='emite'){
+        const f=ev.f;emitida=f;
+        let d=`Emite <b class="ok">${ESC(f.tok)}</b> «${ESC(f.texto)}» (línea ${f.linea}, columna ${f.columna})`;
+        if(ev.retrocede>0)d+=`; retrocede ${ev.retrocede} carácter${ev.retrocede>1?'es':''} hasta el último estado de aceptación`;
+        d+='.';
+        if(f.tok==='ESPACIO'||f.tok==='COMENTARIO')d+=' Se descarta: no es una ficha.';
+        else if(f.tok==='NOMBRE'&&RES.has(f.texto))d+=' Está en la tabla de palabras reservadas: la clase final es <b>RESERVADA</b>.';
+        d+=' El autómata vuelve a M0.';
+        msg=d;pos=ev.i;estado=0;camino=[0];lexIni=ev.i;hechas=hechas.concat([f]);
+      }else if(ev.e==='error'){
+        msg=`<b class="warn">${ESC(ev.msg)}</b>`;pos=ev.i;
+      }
+      vistas.push({ev,msg,pos,estado,camino:camino.slice(),lexIni,hechas:hechas.slice(),emitida});
+    });
+    E={texto,res:r,vistas,fin:finales(r,texto)};
+    const rg=q('#l22-r');rg.max=vistas.length-1;
+    idx=Math.min(idx,vistas.length-1);
+    resumen();
+  }
+  function resumen(){
+    const sal=q('#l22-res span'),texto=E.texto;
+    let ref,rerr=null;
+    try{ref=lexico(texto);}catch(e){rerr=e.message;}
+    if(E.res.error){
+      sal.innerHTML=rerr===E.res.error?`El autómata y <code>lexico</code> dan el mismo error: <b class="warn">${ESC(rerr)}</b>`:`El autómata dice <b class="warn">${ESC(E.res.error)}</b> y <code>lexico</code> dice ${ESC(rerr||'que no hay error')}.`;
+      return;
+    }
+    if(rerr){sal.innerHTML=`El autómata escanea todo el texto, pero <code>lexico</code> da <b class="warn">${ESC(rerr)}</b>.`;return;}
+    const fin=E.fin.concat([{clase:'FIN',texto:'',linea:0,columna:0}]);
+    const a=fin.slice(0,-1).map(f=>f.clase+'|'+f.texto+'|'+f.linea+'|'+f.columna).join('\n');
+    const b=ref.filter(f=>f.clase!=='FIN').map(f=>f.clase+'|'+f.texto+'|'+f.linea+'|'+f.columna).join('\n');
+    const cuenta={};E.fin.forEach(f=>{cuenta[f.clase]=(cuenta[f.clase]||0)+1;});
+    const vis=E.fin.filter(f=>f.clase!=='SEP').length,seps=cuenta.SEP||0;
+    const orden=['RESERVADA','NOMBRE','CONSTRUCTOR','SIMBOLO','ENTERO','VARTIPO','CADENA'].filter(c=>cuenta[c]).map(c=>`${cuenta[c]} ${c}`);
+    sal.innerHTML=`${E.res.fichas.length} lexemas del autómata (con espacios y comentarios) dan <b>${vis}</b> fichas visibles (${orden.join(', ')}) más ${seps} SEP y la ficha FIN: <b>${vis+seps+1}</b> en total. `+(a===b?'<b class="ok">Coinciden una por una (clase, texto, línea y columna) con las de <code>lexico</code> de ceibac.</b>':'<b class="warn">Hay diferencias con <code>lexico</code> de ceibac.</b>');
+  }
+  function cinta(v){
+    const t=E.texto,pos=v?v.pos:0,lexIni=v?v.lexIni:0;
+    const ANCHO=22,W=ANCHO*26+20,ini=Math.max(0,Math.min(pos-8,Math.max(0,t.length-ANCHO+2)));
+    let s=`<defs><marker id="l22m" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker></defs>`;
+    for(let k=0;k<ANCHO;k++){
+      const p=ini+k,x=10+k*26;
+      const c=p<t.length?t[p]:p===t.length?'':null;
+      if(c===null)continue;
+      const dentro=p>=lexIni&&p<pos;
+      const hecho=v&&v.hechas.length&&p<lexIni;
+      const fill=dentro?'var(--accent-soft)':'var(--card)';
+      const stroke=p===pos?'var(--accent)':'var(--line)';
+      s+=`<rect x="${x}" y="22" width="26" height="30" style="fill:${fill};stroke:${stroke};stroke-width:${p===pos?2.4:1}"/>`;
+      s+=`<text x="${x+13}" y="42" text-anchor="middle" style="font:600 14px var(--f-mono),monospace;fill:${hecho?'var(--muted)':'var(--ink)'}">${ESC(p===t.length?'$':visible(c))}</text>`;
+      s+=`<text x="${x+13}" y="16" text-anchor="middle" style="font:500 9px var(--f-mono),monospace;fill:var(--muted)">${p+1}</text>`;
+      if(dentro&&v){const st=v.camino[p-lexIni+1];if(st!==undefined)s+=`<text x="${x+13}" y="68" text-anchor="middle" style="font:600 11px var(--f-mono),monospace;fill:var(--accent)">M${st}</text>`;}
+    }
+    if(pos>=ini&&pos<ini+ANCHO){const x=10+(pos-ini)*26+13;s+=`<path d="M${x} 98L${x} 82" style="stroke:var(--accent);stroke-width:2;fill:none" marker-end="url(#l22m)"/><text x="${x}" y="112" text-anchor="middle" style="font:700 10px var(--f-display),sans-serif;fill:var(--accent)">lee aquí</text>`;}
+    return `<svg viewBox="0 0 ${W} 116" width="${W}" height="116" role="img" aria-label="La cinta de entrada: ${ESC(t.slice(ini,ini+ANCHO))}. El escáner va en la posición ${pos+1}.">${s}</svg>`;
+  }
+  function tarjeta(v){
+    const e=v?v.estado:0,S=AFD.estados[e];
+    const por=new Map();
+    S.trans.forEach((t,k)=>{if(t>=0){if(!por.has(t))por.set(t,[]);por.get(t).push(AFD.clases[k]);}});
+    let l=`Estado M${e}`+(S.acc?`  (acepta ${S.acc.tok})`:'  (no acepta)')+'\n';
+    const filas=[];por.forEach((cls,t)=>filas.push(ivTxt(cls)+' → M'+t));
+    l+=filas.length?filas.slice(0,6).join('\n')+(filas.length>6?'\n… y '+(filas.length-6)+' transiciones más':''):'sin transiciones de salida';
+    return l;
+  }
+  function tabla(v){
+    const hs=v?v.hechas:[];
+    let h='<table class="l22-t"><thead><tr><th>línea:col</th><th>lexema</th><th>del autómata</th><th>ficha final</th></tr></thead><tbody>';
+    hs.slice(-60).forEach((f,k,a)=>{
+      const desc=f.tok==='ESPACIO'||f.tok==='COMENTARIO';
+      const fin=desc?'se descarta':(f.tok==='NOMBRE'&&RES.has(f.texto)?'RESERVADA':f.tok);
+      h+=`<tr class="${k===a.length-1&&v.emitida?'nueva':''}"><td>${f.linea}:${f.columna}</td><td>${ESC(f.tok==='ESPACIO'?f.texto.replace(/\n/g,'↵').replace(/\r/g,'').replace(/\t/g,'⇥').replace(/ /g,'␣'):f.texto.length>24?f.texto.slice(0,24)+'…':f.texto)}</td><td>${f.tok}</td><td class="${desc?'desc':''}">${fin}</td></tr>`;
+    });
+    q('#l22-tab').innerHTML=h+'</tbody></table>';
+    const c=q('#l22-tab');c.scrollTop=c.scrollHeight;
+  }
+  function pintar(){
+    const v=idx>=0?E.vistas[idx]:null;
+    q('#l22-v').innerHTML=cinta(v);
+    q('#l22-est').textContent=tarjeta(v);
+    q('#l22-r').value=idx;
+    q('#l22-out span').innerHTML=v?`<b>Paso ${idx+1} de ${E.vistas.length}.</b> ${v.msg}`:`Paso 0 de ${E.vistas.length}. El autómata está en M0, al principio del texto. Pulsa «Paso» para leer el primer carácter.`;
+    tabla(v);
+  }
+  const ir=n=>{idx=Math.max(-1,Math.min(E.vistas.length-1,n));pintar();};
+  q('#l22-sig').addEventListener('click',()=>ir(idx+1));
+  q('#l22-atr').addEventListener('click',()=>ir(idx-1));
+  q('#l22-ini').addEventListener('click',()=>ir(-1));
+  q('#l22-fin').addEventListener('click',()=>ir(E.vistas.length-1));
+  q('#l22-fic').addEventListener('click',()=>{let k=idx+1;while(k<E.vistas.length&&!E.vistas[k].emitida&&E.vistas[k].ev.e!=='error')k++;ir(k);});
+  q('#l22-r').addEventListener('input',e=>ir(Number(e.target.value)));
+  q('#l22-g').addEventListener('input',()=>{idx=-1;preparar();pintar();});
+  sel.addEventListener('change',()=>{q('#l22-g').value=PRE[sel.value][1];idx=-1;preparar();pintar();});
+  q('#l22-g').value=PRE[0][1];
+  preparar();pintar();
+})();
+</script>
+</body>
+</html>

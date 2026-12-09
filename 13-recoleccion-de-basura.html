@@ -1,0 +1,1078 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Recolección de basura · Compiladores · Compiladores</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se traduce un lenguaje a código que ejecuta la máquina: análisis léxico y sintáctico LL y LR, análisis semántico, representación intermedia y SSA, optimizaciones, asignación de registros, WebAssembly, recolección de basura, JIT y LLVM, compilando Ceiba, el lenguaje diseñado en Lenguajes de programación.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="recoleccion-de-basura">
+<header class="topbar"><a class="brand" href="index.html"><b>Compiladores</b></a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 13 DE 14</span><h1>Recolección de basura</h1><p class="lede">Ceiba reserva una celda cada vez que escribe `cons` y nunca la devuelve: el programador no tiene un `free`. Alguien tiene que decidir qué celdas ya no sirven. Este capítulo parte de la lista de 40 celdas de primos.ceiba, define qué es una raíz y qué es basura, y recorre los cinco grandes recolectores (conteo de referencias, marcar y barrer, Cheney, generacional e incremental) con la misma traza como ejemplo.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>Por qué Ceiba necesita un recolector</h2><div class="analogia"><b>Imagínalo así</b><p>Una cocina compartida sin nadie que lave. Cada cocinero usa platos nuevos, y cuando se acaban, la cocina se detiene. Un lavaplatos humano puede mirar cada plato y preguntar «¿alguien lo está usando?». La respuesta nunca es «¿alguien dijo que ya no lo quiere?» sino «¿hay alguien, ahora, que pueda alcanzarlo desde su mesa?». Un plato que ya nadie puede alcanzar es basura aunque nadie lo haya declarado así.</p></div><div class="prose"><p>En Ceiba, <code>cons</code>, las tuplas, las clausuras y las <code>ref</code> viven en el <b>montículo</b> (<i>heap</i>): una región de memoria que crece mientras el programa corre. En el <a href="10-maquina-de-pila.html">capítulo 10</a> y el <a href="11-webassembly.html">capítulo 11</a> se vio cómo se reserva: un puntero que avanza. Eso basta para un programa corto, pero no para uno largo: si nunca se libera nada, la memoria se agota. Un lenguaje con <b>gestión automática de memoria</b> necesita un <b>recolector de basura</b> (<i>garbage collector</i>, GC).</p><p>El recorrido de <code>primos.ceiba</code> hace 40 reservas de <code>cons</code>: 30 de <code>rango</code>, que construye la lista de 30 a 1, y 10 de <code>filter</code>, que arma la lista de primos. Cada celda es un bloque de <b>24 bytes</b>: una cabecera de 8 bytes (con el tamaño, el color y la etiqueta) y dos campos de 8 bytes. El montículo empieza en la dirección 1024. Las <b>etiquetas</b> son 0 (<code>cons</code> y tuplas, con campos que pueden ser punteros), 247 (clausuras) y 250 (<code>ref</code>). Los enteros no viven en el montículo: llevan la etiqueta de un bit (<code>2n + 1</code>), así que un número impar es un entero, y uno par es un puntero.</p></div><figure class="fig fig-esquema" id="13-diagrama-1"><div class="lienzo"><svg viewBox="0 0 900 500" style="min-width:900px" role="img" aria-label="Cómo se representan los valores de Ceiba en una palabra de 64 bits. Un entero n se guarda como 2n más 1: el 29 es 59, con el bit bajo en 1. Un puntero a un bloque del montículo es un múltiplo de 8, con el bit bajo en 0: 1752 apunta al primer campo de una celda. Un bloque es una cabecera de 8 bytes, con el tamaño en palabras desde el bit 10, el color en los bits 8 y 9 y la etiqueta en los 8 bajos, seguida de sus campos. La celda de lista ocupa 24 bytes: cabecera 2048, cabeza y cola. Las etiquetas son 0 para celdas y tuplas, 247 para clausuras y 250 para ref. Abajo, dos celdas reales del montículo de primos.ceiba: la de la cabeza 23 apunta a la de la cabeza 29, que termina la lista.">
+<defs><marker id="c13diagrama1-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="22" class="t t-xs t-b k-red" text-anchor="start">VALORES Y BLOQUES: UNA PALABRA DE 64 BITS PARA TODO</text>
+<text x="14" y="50" class="t t-b" text-anchor="start">Entero o puntero: el bit bajo lo dice</text>
+<text x="14" y="70" class="t t-s t-b" text-anchor="start">entero 29 se guarda como 2·29 + 1 = 59</text>
+<rect x="14" y="78" width="20" height="24" rx="3" class="caja"/>
+<text x="24" y="95" class="t t-mono t-b" text-anchor="middle">0</text>
+<rect x="34" y="78" width="20" height="24" rx="3" class="caja"/>
+<text x="44" y="95" class="t t-mono t-b" text-anchor="middle">0</text>
+<rect x="54" y="78" width="20" height="24" rx="3" class="caja"/>
+<text x="64" y="95" class="t t-mono t-b" text-anchor="middle">0</text>
+<rect x="74" y="78" width="20" height="24" rx="3" class="caja"/>
+<text x="84" y="95" class="t t-mono t-b" text-anchor="middle">0</text>
+<rect x="94" y="78" width="20" height="24" rx="3" class="caja"/>
+<text x="104" y="95" class="t t-mono t-b" text-anchor="middle">0</text>
+<rect x="114" y="78" width="20" height="24" rx="3" class="caja"/>
+<text x="124" y="95" class="t t-mono t-b" text-anchor="middle">0</text>
+<rect x="134" y="78" width="20" height="24" rx="3" class="caja"/>
+<text x="144" y="95" class="t t-mono t-b" text-anchor="middle">1</text>
+<rect x="154" y="78" width="20" height="24" rx="3" class="caja"/>
+<text x="164" y="95" class="t t-mono t-b" text-anchor="middle">1</text>
+<rect x="174" y="78" width="20" height="24" rx="3" class="caja"/>
+<text x="184" y="95" class="t t-mono t-b" text-anchor="middle">1</text>
+<rect x="194" y="78" width="20" height="24" rx="3" class="caja"/>
+<text x="204" y="95" class="t t-mono t-b" text-anchor="middle">0</text>
+<rect x="214" y="78" width="20" height="24" rx="3" class="caja"/>
+<text x="224" y="95" class="t t-mono t-b" text-anchor="middle">1</text>
+<rect x="234" y="78" width="20" height="24" rx="3" class="c-enl"/>
+<text x="244" y="95" class="t t-mono t-b" text-anchor="middle">1</text>
+<text x="264" y="95" class="t t-s" text-anchor="start">← bit bajo 1: es un entero</text>
+<text x="14" y="118" class="t t-s t-b" text-anchor="start">puntero 1752 (múltiplo de 8)</text>
+<rect x="14" y="126" width="20" height="24" rx="3" class="caja"/>
+<text x="24" y="143" class="t t-mono t-b" text-anchor="middle">0</text>
+<rect x="34" y="126" width="20" height="24" rx="3" class="caja"/>
+<text x="44" y="143" class="t t-mono t-b" text-anchor="middle">1</text>
+<rect x="54" y="126" width="20" height="24" rx="3" class="caja"/>
+<text x="64" y="143" class="t t-mono t-b" text-anchor="middle">1</text>
+<rect x="74" y="126" width="20" height="24" rx="3" class="caja"/>
+<text x="84" y="143" class="t t-mono t-b" text-anchor="middle">0</text>
+<rect x="94" y="126" width="20" height="24" rx="3" class="caja"/>
+<text x="104" y="143" class="t t-mono t-b" text-anchor="middle">1</text>
+<rect x="114" y="126" width="20" height="24" rx="3" class="caja"/>
+<text x="124" y="143" class="t t-mono t-b" text-anchor="middle">1</text>
+<rect x="134" y="126" width="20" height="24" rx="3" class="caja"/>
+<text x="144" y="143" class="t t-mono t-b" text-anchor="middle">0</text>
+<rect x="154" y="126" width="20" height="24" rx="3" class="caja"/>
+<text x="164" y="143" class="t t-mono t-b" text-anchor="middle">1</text>
+<rect x="174" y="126" width="20" height="24" rx="3" class="caja"/>
+<text x="184" y="143" class="t t-mono t-b" text-anchor="middle">1</text>
+<rect x="194" y="126" width="20" height="24" rx="3" class="caja"/>
+<text x="204" y="143" class="t t-mono t-b" text-anchor="middle">0</text>
+<rect x="214" y="126" width="20" height="24" rx="3" class="caja"/>
+<text x="224" y="143" class="t t-mono t-b" text-anchor="middle">0</text>
+<rect x="234" y="126" width="20" height="24" rx="3" class="c-red"/>
+<text x="244" y="143" class="t t-mono t-b" text-anchor="middle">0</text>
+<text x="264" y="143" class="t t-s" text-anchor="start">← bit bajo 0: apunta al montículo</text>
+<text x="560" y="82" class="t t-s t-mono" text-anchor="start">false = 1, true = 3, [] = 1, () = 1</text>
+<text x="560" y="100" class="t t-s t-mono" text-anchor="start">constructor sin argumento = 2i + 1</text>
+<text x="560" y="118" class="t t-s t-b k-red" text-anchor="start">el recolector sigue solo lo que termina en 0</text>
+<text x="560" y="136" class="t t-s t-m" text-anchor="start">y mayor o igual que 1032 (el montículo)</text>
+<text x="14" y="186" class="t t-b" text-anchor="start">La cabecera de un bloque (una palabra de 64 bits)</text>
+<rect x="14" y="196" width="520" height="36" rx="7" class="c-red"/>
+<text x="274" y="219" class="t t-s t-b" text-anchor="middle">tamaño en palabras (bits 63 a 10)</text>
+<rect x="534" y="196" width="110" height="36" rx="7" class="c-fis"/>
+<text x="589" y="219" class="t t-s t-b" text-anchor="middle">color (9–8)</text>
+<rect x="644" y="196" width="150" height="36" rx="7" class="c-enl"/>
+<text x="719" y="219" class="t t-s t-b" text-anchor="middle">etiqueta (7–0)</text>
+<text x="14" y="252" class="t t-mono " text-anchor="start" style="font-size:11px">cabecera = tamaño &lt;&lt; 10 | color &lt;&lt; 8 | etiqueta        celda de lista: 2 &lt;&lt; 10 = 2048</text>
+<rect x="14" y="266" width="212" height="40" rx="6" class="c-red"/>
+<text x="24" y="284" class="t t-s t-b t-mono" text-anchor="start">etiqueta 0</text>
+<text x="24" y="299" class="t t-xs" text-anchor="start" style="letter-spacing:0">celda :: y tuplas</text>
+<rect x="236" y="266" width="212" height="40" rx="6" class="c-tra"/>
+<text x="246" y="284" class="t t-s t-b t-mono" text-anchor="start">etiqueta 247</text>
+<text x="246" y="299" class="t t-xs" text-anchor="start" style="letter-spacing:0">clausura: índice, aridad, libres…</text>
+<rect x="458" y="266" width="212" height="40" rx="6" class="c-apl"/>
+<text x="468" y="284" class="t t-s t-b t-mono" text-anchor="start">etiqueta 250</text>
+<text x="468" y="299" class="t t-xs" text-anchor="start" style="letter-spacing:0">ref</text>
+<rect x="680" y="266" width="212" height="40" rx="6" class="c-enl"/>
+<text x="690" y="284" class="t t-s t-b t-mono" text-anchor="start">etiqueta i</text>
+<text x="690" y="299" class="t t-xs" text-anchor="start" style="letter-spacing:0">constructor con argumento (i-ésimo)</text>
+<text x="14" y="336" class="t t-b" text-anchor="start">Dos celdas de primos.ceiba (de las 40 que asigna: 30 de rango y 10 de filter), 24 bytes cada una</text>
+<text x="14" y="350" class="t t-s t-m t-mono" text-anchor="start">celda c30: [29]</text>
+<rect x="14" y="358" width="80" height="34" rx="7" class="c-fis"/>
+<text x="54" y="379" class="t t-mono t-b t-s" text-anchor="middle">2048</text>
+<text x="54" y="405" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">@1744</text>
+<rect x="94" y="358" width="80" height="34" rx="7" class="c-enl"/>
+<text x="134" y="379" class="t t-mono t-b t-s" text-anchor="middle">59 (= 29)</text>
+<text x="134" y="405" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">@1752</text>
+<rect x="174" y="358" width="80" height="34" rx="7" class="c-red"/>
+<text x="214" y="379" class="t t-mono t-b t-s" text-anchor="middle">1</text>
+<text x="214" y="405" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">@1760</text>
+<text x="340" y="350" class="t t-s t-m t-mono" text-anchor="start">celda c31: [23, 29]</text>
+<rect x="340" y="358" width="80" height="34" rx="7" class="c-fis"/>
+<text x="380" y="379" class="t t-mono t-b t-s" text-anchor="middle">2048</text>
+<text x="380" y="405" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">@1768</text>
+<rect x="420" y="358" width="80" height="34" rx="7" class="c-enl"/>
+<text x="460" y="379" class="t t-mono t-b t-s" text-anchor="middle">47 (= 23)</text>
+<text x="460" y="405" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">@1776</text>
+<rect x="500" y="358" width="80" height="34" rx="7" class="c-red"/>
+<text x="540" y="379" class="t t-mono t-b t-s" text-anchor="middle">1752</text>
+<text x="540" y="405" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">@1784</text>
+<path d="M540 414 C 540 446, 134 446, 134 416" class="ln" fill="none" marker-end="url(#c13diagrama1-m)"/>
+<text x="450" y="456" class="t t-s" text-anchor="middle">la cola de c31 es 1752: apunta al primer campo de c30 (1744 + 8). Las direcciones de abajo son las de cada palabra.</text>
+<text x="14" y="482" class="t t-s t-m" text-anchor="start">Una celda de lista ocupa 24 bytes, así que 40 celdas son 960 bytes: de 1024 a 1984.</text>
+</svg></div><figcaption><b>Valores y bloques de Ceiba.</b> Arriba, un valor de 64 bits: impar, un entero con etiqueta; par, un puntero a un bloque. Abajo, dos celdas <code>cons</code> de primos.ceiba (c30 y c31) de 24 bytes: cabecera con tamaño, color y etiqueta (0), campo cabeza (entero con etiqueta) y campo cola (un puntero a la celda anterior o 1, la lista vacía). Las 40 celdas ocupan de 1024 a 1984.</figcaption></figure><div class="prose"><p>La pregunta del recolector es <b>¿qué celdas pueden aún usarse?</b> Lo sabe hasta cierto punto: la respuesta exacta («¿se usará de verdad?») es indecidible, pero una aproximación segura sí se calcula: si ningún camino de punteros lleva a una celda desde los datos que el programa tiene en mano, nadie podrá volver a usarla.</p></div><div class="enunciado enunciado-definicion" id="c13-def-basura"><p class="enunciado-t"><b>Definición 13.1</b> <span class="nombre">(alcanzable y basura)</span></p><p>Una celda es <b>alcanzable</b> (<i>reachable</i>) si existe un camino de punteros desde alguna <b>raíz</b> hasta ella. Una celda no alcanzable es <b>basura</b>. Un recolector es <b>correcto</b> si nunca libera una alcanzable y <b>completo</b> si libera toda la basura (algunos, como el conteo de referencias, no lo son).</p></div><div class="prose"><p>La definición usa la <b>alcanzabilidad</b>, no el uso: una celda puede estar alcanzable y no usarse nunca más (una fuga lógica), y ningún recolector la libera.</p></div></section>
+<section><h2>Raíces y mapas de pila</h2><div class="prose"><p>Una <b>raíz</b> (<i>root</i>) es un lugar fuera del montículo donde puede haber un puntero a él: los registros, la pila de llamadas y las variables globales. Un recolector parte de ahí. El problema es <b>saber qué hay en la pila</b>: una palabra de 64 bits podría ser un puntero, un entero o una dirección de retorno.</p><p>Hay dos caminos. El <b>conservador</b> (<i>conservative</i>, Boehm y Weiser) trata como puntero cualquier palabra que parezca apuntar a un bloque del montículo: nunca libera por error, pero puede dejar basura viva por un entero que se parece a una dirección, y no puede mover objetos (no sabe cambiar los punteros que quizá no lo son). El <b>preciso</b> (<i>precise</i>) conoce exactamente dónde hay punteros. Ceiba usa el preciso, de dos formas.</p><ul><li>Con una <b>pila de sombra</b> (<i>shadow stack</i>): el código generado guarda en una región aparte de la memoria (direcciones 64 a 1023 en el módulo de Ceiba) cada puntero que podría necesitar un recolector, y la quita al terminar. La reserva de <code>cons</code> empuja la cabeza y la cola mientras reserva, porque una recolección en ese momento no debe perder los argumentos.</li><li>Con un <b>mapa de pila</b> (<i>stack map</i>): para cada punto del programa donde puede ocurrir una recolección (una llamada o una reserva), el compilador anota cuáles posiciones de la pila y cuáles registros contienen punteros <b>vivos</b>. Se calcula con el análisis de variables vivas del <a href="08-analisis-de-flujo-de-datos.html">capítulo 8</a>: una variable que ya no se lee no es raíz, aunque siga en el marco.</li></ul></div><figure class="fig fig-esquema" id="13-diagrama-2"><div class="lienzo"><svg viewBox="0 0 900 440" style="min-width:900px" role="img" aria-label="Raíces y alcanzabilidad en primos.ceiba en el instante en que se pide la asignación número 33. A la izquierda, la pila de sombra con dos raíces: el entero 19, que no apunta a nada, y un puntero a la celda c31. A la derecha, el montículo: desde la raíz se alcanzan c31 y c30, que forman el resultado parcial [23, 29]; las 30 celdas de rango, c0 a c29, no se alcanzan desde ninguna raíz y son basura aunque se apuntan entre sí. Abajo, el mapa de pila: en cada llamada que puede asignar, el compilador lista qué ranuras guardan punteros vivos.">
+<defs><marker id="c13diagrama2-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="22" class="t t-xs t-b k-red" text-anchor="start">RAÍCES Y ALCANZABILIDAD: LO QUE NO SE ALCANZA DESDE LAS RAÍCES ES BASURA</text>
+<rect x="10" y="40" width="230" height="250" rx="7" class="caja"/>
+<text x="125" y="62" class="t t-b" text-anchor="middle">Pila de sombra (raíces)</text>
+<rect x="30" y="80" width="190" height="40" rx="7" class="caja"/>
+<text x="125" y="104" class="t t-s" text-anchor="middle">entero 19 (bit bajo 1)</text>
+<rect x="30" y="130" width="190" height="40" rx="7" class="c-red"/>
+<text x="125" y="154" class="t t-s t-b" text-anchor="middle">puntero → c31</text>
+<text x="125" y="196" class="t t-s t-m" text-anchor="middle">La pila de Wasm no se puede</text>
+<text x="125" y="212" class="t t-s t-m" text-anchor="middle">recorrer: por eso el programa</text>
+<text x="125" y="228" class="t t-s t-m" text-anchor="middle">publica sus punteros aquí</text>
+<text x="125" y="244" class="t t-s t-m" text-anchor="middle">antes de pedir memoria.</text>
+<text x="125" y="270" class="t t-s t-mono" text-anchor="middle">push h, push t, reservar, pop 2</text>
+<rect x="260" y="40" width="630" height="250" rx="7" class="caja"/>
+<text x="575" y="62" class="t t-b" text-anchor="middle">Montículo: 1024 …</text>
+<rect x="560" y="90" width="70" height="40" rx="6" class="c-red"/>
+<text x="595" y="107" class="t t-s t-b t-mono" text-anchor="middle">c31</text>
+<text x="595" y="122" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">23 | →c30</text>
+<rect x="680" y="90" width="70" height="40" rx="6" class="c-red"/>
+<text x="715" y="107" class="t t-s t-b t-mono" text-anchor="middle">c30</text>
+<text x="715" y="122" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">29 | []</text>
+<path d="M630 110L678 110" class="ln" marker-end="url(#c13diagrama2-m)"/>
+<path d="M225 150L558 112" class="ln" marker-end="url(#c13diagrama2-m)"/>
+<text x="575" y="150" class="t t-s t-b k-red" text-anchor="middle">alcanzables: 2 celdas (el resultado parcial)</text>
+<rect x="290" y="190" width="34" height="30" rx="5" class="caja" stroke-dasharray="5 4" style="opacity:.6"/>
+<rect x="330" y="190" width="34" height="30" rx="5" class="caja" stroke-dasharray="5 4" style="opacity:.6"/>
+<rect x="370" y="190" width="34" height="30" rx="5" class="caja" stroke-dasharray="5 4" style="opacity:.6"/>
+<rect x="410" y="190" width="34" height="30" rx="5" class="caja" stroke-dasharray="5 4" style="opacity:.6"/>
+<rect x="450" y="190" width="34" height="30" rx="5" class="caja" stroke-dasharray="5 4" style="opacity:.6"/>
+<rect x="490" y="190" width="34" height="30" rx="5" class="caja" stroke-dasharray="5 4" style="opacity:.6"/>
+<text x="535" y="207" class="t t-b" text-anchor="middle">…</text>
+<rect x="550" y="190" width="34" height="30" rx="5" class="caja" stroke-dasharray="5 4" style="opacity:.6"/>
+<rect x="590" y="190" width="34" height="30" rx="5" class="caja" stroke-dasharray="5 4" style="opacity:.6"/>
+<rect x="630" y="190" width="34" height="30" rx="5" class="caja" stroke-dasharray="5 4" style="opacity:.6"/>
+<text x="290" y="245" class="t t-s" text-anchor="start">c0 … c29: las 30 celdas de rango. Se apuntan entre sí, pero ninguna raíz llega a ellas: basura.</text>
+<text x="290" y="263" class="t t-s t-m" text-anchor="start">Un recolector no pregunta «¿alguien la apunta?» sino «¿puedo llegar desde una raíz?».</text>
+<rect x="10" y="310" width="880" height="118" rx="7" class="c-tra"/>
+<text x="24" y="332" class="t t-b" text-anchor="start">Mapas de pila (stack maps)</text>
+<text x="24" y="352" class="t t-s" text-anchor="start">Para cada llamada que puede asignar memoria, el compilador anota qué variables guardan punteros y siguen vivas después de ella: es el análisis de variables vivas del capítulo 8.</text>
+<text x="24" y="372" class="t t-s" text-anchor="start">En filter, durante la llamada recursiva solo viven p (una clausura estática) y x (un entero): ninguna ranura es una raíz de montículo.</text>
+<text x="24" y="392" class="t t-s" text-anchor="start">En $cons, h y t son raíces mientras se reserva: si la reserva recolectara y no los publicara, la lista ya construida se perdería.</text>
+<text x="24" y="412" class="t t-s t-m" text-anchor="start">Un puntero muerto que se deja en el mapa retiene memoria (una fuga lógica); uno vivo que se omite hace que el recolector libere lo que aún se usa (un error grave).</text>
+</svg></div><figcaption><b>Raíces y alcanzabilidad.</b> A la izquierda, las raíces (registros, pila, globales); a la derecha, el montículo: las celdas conectadas a una raíz son las vivas, y las que no tienen camino desde ninguna son basura, aunque apunten entre sí. Abajo, un mapa de pila: en el punto de la reserva, de tres variables locales solo dos son raíces, porque la tercera ya no se leerá.</figcaption></figure><div class="prose"><p>En <code>primos.ceiba</code> esto tiene un efecto concreto. Las 30 celdas de <code>rango</code> se crean <b>antes</b> de que <code>filter</code> empiece a reservar, y las 10 celdas de <code>filter</code> se reservan <b>cuando la recursión vuelve</b>, ya sin la lista original a la vista. Con mapas precisos, la lista de <code>rango</code> es basura justo cuando <code>filter</code> reserva su primera celda: las 30 celdas del principio, aunque estén en el montículo, no son raíces de nadie.</p></div><div class="lab" id="13-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Corre primos.ceiba con un recolector de marcar y barrer, y mira el montículo en cada evento</h3></div><p class="hint">El laboratorio ejecuta el WebAssembly real que genera <code>ceibac</code> para <code>primos.ceiba</code>, con un recolector de marcar y barrer agregado a mano. Cambia el tamaño del montículo (de 26 a 44 celdas) y el momento de la recolección. Con 29 celdas o menos el programa se queda sin memoria; con 30 a 39 recolecta una vez; con 40 no recolecta nunca. Desliza los eventos y mira la cuadrícula de celdas y la pila de sombra.</p><style>
+[id="13-lab-1"] .l131-tit{font:700 .72rem var(--f-display);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+[id="13-lab-1"] .l131-ctl{display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 10px;font:600 .82rem var(--f-display);color:var(--muted)}
+[id="13-lab-1"] .l131-ctl input{grid-column:1/-1;width:100%;accent-color:var(--accent)}
+[id="13-lab-1"] .l131-ctl output{font-family:var(--f-mono);color:var(--accent)}
+[id="13-lab-1"] .l131-lienzo{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px;overflow:auto}
+[id="13-lab-1"] .l131-lienzo svg{display:block;width:100%;height:auto;min-width:560px}
+[id="13-lab-1"] .l131-c{stroke-width:1.5}
+[id="13-lab-1"] .l131-c.asig{fill:var(--card);stroke:var(--muted)}
+[id="13-lab-1"] .l131-c.neg{fill:var(--accent-soft);stroke:var(--accent);stroke-width:2.4}
+[id="13-lab-1"] .l131-c.lib{fill:var(--paper);stroke:var(--muted);stroke-dasharray:4 3}
+[id="13-lab-1"] .l131-c.sin{fill:none;stroke:var(--line);stroke-dasharray:2 4}
+[id="13-lab-1"] .l131-c.ahora{stroke:var(--warm);stroke-width:3.4}
+[id="13-lab-1"] .l131-t{font:600 10.5px var(--f-mono);fill:var(--ink)}
+[id="13-lab-1"] .l131-t.m{fill:var(--muted)}
+[id="13-lab-1"] .l131-t.n{font-weight:700}
+[id="13-lab-1"] .l131-pila{display:flex;flex-wrap:wrap;gap:6px;min-height:2.2rem;align-items:center}
+[id="13-lab-1"] .l131-pila span{border:1.5px solid var(--line);border-radius:6px;padding:3px 9px;background:var(--card);font:600 .82rem var(--f-mono)}
+[id="13-lab-1"] .l131-pila span.ahora{border-color:var(--warm);background:var(--warm-soft)}
+[id="13-lab-1"] .l131-leyenda{display:flex;flex-wrap:wrap;gap:6px;font:600 .75rem var(--f-mono)}
+[id="13-lab-1"] .l131-leyenda span{border:1.5px solid var(--muted);border-radius:6px;padding:2px 8px;background:var(--card)}
+[id="13-lab-1"] .l131-leyenda .neg{border-color:var(--accent);background:var(--accent-soft)}
+[id="13-lab-1"] .l131-leyenda .lib{border-style:dashed;background:var(--paper)}
+</style>
+<div class="opciones">
+  <div class="l131-ctl"><span>Celdas del montículo (24 bytes cada una)</span><output id="l131-nv"></output>
+    <input type="range" id="l131-n" min="26" max="44" value="40" aria-label="Celdas del montículo">
+  </div>
+  <div class="l131-ctl"><span>Recolectar antes de la asignación n.º (0 = solo si se llena)</span><output id="l131-gv"></output>
+    <input type="range" id="l131-g" min="0" max="40" value="33" aria-label="Recolectar antes de la asignación número">
+  </div>
+</div>
+<div class="btns"><button type="button" id="l131-ini">⏮ Inicio</button><button type="button" id="l131-ant">◀ Evento</button><button type="button" id="l131-sig">Evento ▶</button><button type="button" id="l131-gc">⏭ Al inicio de la recolección</button><button type="button" id="l131-fin">Al final ⏭</button></div>
+<input type="range" id="l131-r" min="0" max="0" value="0" aria-label="Evento de la ejecución">
+<div class="l131-leyenda"><span>asignada, sin marcar</span><span class="neg">marcada (alcanzable)</span><span class="lib">libre (basura recuperada)</span></div>
+<div class="l131-lienzo" id="l131-v"></div>
+<div class="l131-tit">La pila de sombra: las raíces que el programa publica antes de reservar memoria</div>
+<div class="l131-pila" id="l131-p" aria-label="Pila de sombra"></div>
+<div class="readout texto" id="l131-out" aria-live="polite"><span></span></div>
+<p class="hint">Lo que ves es la ejecución real de <code>primos.ceiba</code> como WebAssembly con el recolector del capítulo dentro del módulo; cada evento es una llamada del módulo al <i>laboratorio</i>. Con 40 celdas y sin recolección caben las 40 asignaciones. Prueba «recolectar antes de la 20»: todas las celdas de <code>rango</code> son alcanzables y no se libera nada. Con la 33 solo sobreviven 2 celdas del resultado y las 30 de <code>rango</code> se unen en un solo bloque libre. Con menos de 30 celdas el programa se queda sin memoria: la lista de <code>rango</code> está viva entera.</p></div></section>
+<section><h2>Conteo de referencias y ciclos</h2><div class="prose"><p>La idea más antigua: guardar en cada celda <b>cuántos punteros apuntan a ella</b>. Al crear una referencia, el contador sube; al borrarla, baja, y cuando llega a cero, la celda se libera de inmediato (y baja los contadores de lo que ella apunta). Python (CPython), Swift y Objective-C lo usan. Ventajas: libera en cuanto se puede, no hace pausas largas y no necesita parar el programa.</p><p>Tiene dos problemas. El primero es el <b>costo</b>: cada asignación de un puntero toca contadores, y en un programa con muchos hilos cada contador debe actualizarse con operaciones atómicas. El segundo es el <b>ciclo</b> (<i>cycle</i>): si <code>a</code> apunta a <code>b</code> y <code>b</code> a <code>a</code>, ambos contadores valen al menos 1 aunque nadie más los alcance, y nunca se liberan.</p></div><figure class="fig fig-comparacion" id="13-diagrama-3"><div class="lienzo"><svg viewBox="0 0 900 450" style="min-width:900px" role="img" aria-label="Conteo de referencias. A la izquierda, una lista de dos celdas: la raíz apunta a la primera, que tiene contador 1, y la primera a la segunda, también con contador 1; cuando la raíz deja de apuntar, el contador de la primera baja a 0, se libera y su liberación baja el contador de la segunda a 0, que también se libera en cascada. A la derecha, un ciclo: una ref apunta a una lista cuya clausura apunta de vuelta a la ref; cada objeto tiene contador 1 por el apuntador del otro; cuando la raíz deja de apuntar, ningún contador llega a 0 y los tres objetos se pierden: una fuga.">
+<defs><marker id="c13diagrama3-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="22" class="t t-xs t-b k-red" text-anchor="start">CONTEO DE REFERENCIAS: LIBERA EN CASCADA Y NO VE LOS CICLOS</text>
+<rect x="10" y="40" width="430" height="400" rx="7" class="caja"/>
+<text x="225" y="62" class="t t-b" text-anchor="middle">Una lista: todo se libera en cascada</text>
+<text x="24" y="100" class="t t-xs t-b k-red" text-anchor="start">antes</text>
+<rect x="24" y="110" width="56" height="34" rx="7" class="caja"/>
+<text x="52" y="132" class="t t-s" text-anchor="middle">raíz</text>
+<rect x="110" y="104" width="84" height="48" rx="6" class="c-red"/>
+<text x="152" y="124" class="t t-s t-b t-mono" text-anchor="middle">c1</text>
+<text x="152" y="142" class="t t-xs" text-anchor="middle" style="letter-spacing:0">cuenta 1</text>
+<rect x="240" y="104" width="84" height="48" rx="6" class="c-red"/>
+<text x="282" y="124" class="t t-s t-b t-mono" text-anchor="middle">c2</text>
+<text x="282" y="142" class="t t-xs" text-anchor="middle" style="letter-spacing:0">cuenta 1</text>
+<path d="M80 127L108 127" class="ln" marker-end="url(#c13diagrama3-m)"/>
+<path d="M196 127L238 127" class="ln" marker-end="url(#c13diagrama3-m)"/>
+<text x="24" y="200" class="t t-xs t-b k-red" text-anchor="start">después de soltar la raíz</text>
+<rect x="24" y="210" width="56" height="34" rx="7" class="caja" stroke-dasharray="5 4"/>
+<text x="52" y="232" class="t t-s t-m" text-anchor="middle">raíz</text>
+<rect x="110" y="204" width="84" height="48" rx="6" class="c-fis"/>
+<text x="152" y="224" class="t t-s t-b t-mono" text-anchor="middle">c1</text>
+<text x="152" y="242" class="t t-xs" text-anchor="middle" style="letter-spacing:0">cuenta 0</text>
+<rect x="240" y="204" width="84" height="48" rx="6" class="c-fis"/>
+<text x="282" y="224" class="t t-s t-b t-mono" text-anchor="middle">c2</text>
+<text x="282" y="242" class="t t-xs" text-anchor="middle" style="letter-spacing:0">cuenta 0</text>
+<text x="24" y="290" class="t t-s" text-anchor="start">1. c1 llega a 0: se libera y suelta su cola.</text>
+<text x="24" y="310" class="t t-s" text-anchor="start">2. c2 baja de 1 a 0: se libera también.</text>
+<text x="24" y="330" class="t t-s t-b k-enl" text-anchor="start">La memoria se recupera en el acto: no hay pausas largas.</text>
+<text x="24" y="360" class="t t-s" text-anchor="start">Cuesta: cada asignación de un puntero de </text>
+<text x="24" y="376" class="t t-s" text-anchor="start">campo actualiza dos contadores, y con varios</text>
+<text x="24" y="392" class="t t-s" text-anchor="start">hilos esos contadores deben ser atómicos.</text>
+<rect x="460" y="40" width="430" height="400" rx="7" class="caja"/>
+<text x="675" y="62" class="t t-b" text-anchor="middle">Un ciclo: ref ↔ clausura</text>
+<text x="474" y="100" class="t t-xs t-b k-red" text-anchor="start">antes</text>
+<rect x="474" y="110" width="56" height="34" rx="7" class="caja"/>
+<text x="502" y="132" class="t t-s" text-anchor="middle">raíz</text>
+<rect x="560" y="104" width="84" height="48" rx="6" class="c-apl"/>
+<text x="602" y="124" class="t t-s t-b t-mono" text-anchor="middle">r (ref)</text>
+<text x="602" y="142" class="t t-xs" text-anchor="middle" style="letter-spacing:0">cuenta 2</text>
+<rect x="690" y="104" width="84" height="48" rx="6" class="c-red"/>
+<text x="732" y="124" class="t t-s t-b t-mono" text-anchor="middle">lista</text>
+<text x="732" y="142" class="t t-xs" text-anchor="middle" style="letter-spacing:0">cuenta 1</text>
+<rect x="800" y="160" width="84" height="48" rx="6" class="c-tra"/>
+<text x="842" y="180" class="t t-s t-b t-mono" text-anchor="middle">clo</text>
+<text x="842" y="198" class="t t-xs" text-anchor="middle" style="letter-spacing:0">cuenta 1</text>
+<path d="M530 127L558 127" class="ln" marker-end="url(#c13diagrama3-m)"/>
+<path d="M644 127L688 127" class="ln" marker-end="url(#c13diagrama3-m)"/>
+<path d="M760 140L800 168" class="ln" marker-end="url(#c13diagrama3-m)"/>
+<path d="M842 208 C 850 260, 600 260, 600 156" class="ln" fill="none" marker-end="url(#c13diagrama3-m)"/>
+<text x="474" y="290" class="t t-xs t-b k-red" text-anchor="start">después de soltar la raíz</text>
+<rect x="474" y="300" width="56" height="34" rx="7" class="caja" stroke-dasharray="5 4"/>
+<text x="502" y="322" class="t t-s t-m" text-anchor="middle">raíz</text>
+<rect x="560" y="296" width="84" height="48" rx="6" class="c-fis"/>
+<text x="602" y="316" class="t t-s t-b t-mono" text-anchor="middle">r (ref)</text>
+<text x="602" y="334" class="t t-xs" text-anchor="middle" style="letter-spacing:0">cuenta 1</text>
+<rect x="690" y="296" width="84" height="48" rx="6" class="c-fis"/>
+<text x="732" y="316" class="t t-s t-b t-mono" text-anchor="middle">lista</text>
+<text x="732" y="334" class="t t-xs" text-anchor="middle" style="letter-spacing:0">cuenta 1</text>
+<rect x="800" y="296" width="84" height="48" rx="6" class="c-fis"/>
+<text x="842" y="316" class="t t-s t-b t-mono" text-anchor="middle">clo</text>
+<text x="842" y="334" class="t t-xs" text-anchor="middle" style="letter-spacing:0">cuenta 1</text>
+<text x="474" y="372" class="t t-s t-b k-red" text-anchor="start">Ningún contador llega a 0, pero nadie los alcanza: fuga.</text>
+<text x="474" y="392" class="t t-s" text-anchor="start">Soluciones: referencias débiles, detectar ciclos (Python</text>
+<text x="474" y="408" class="t t-s" text-anchor="start">lo hace con un recolector auxiliar) o abandonar el conteo.</text>
+</svg></div><figcaption><b>Conteo de referencias y su ciclo.</b> A la izquierda, una lista que pierde su única referencia: el contador de la cabeza cae a 0, se libera y el efecto se propaga a la cola, celda por celda. A la derecha, dos objetos que se apuntan entre sí: sus contadores valen 1 aunque no haya ninguna raíz, y se quedan para siempre.</figcaption></figure><div class="prose"><p>Las soluciones son dos: las <b>referencias débiles</b> (<i>weak references</i>), que no cuentan, para los ciclos que el programador conoce; o un <b>recolector de ciclos</b> que se ejecuta de vez en cuando con una alcanzabilidad desde las raíces, como el módulo <code>gc</code> de Python. Por eso un lenguaje con conteo suele tener también un recolector por alcanzabilidad: Ceiba tiene <code>ref</code> y clausuras que se capturan a sí mismas.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Mira cómo Python libera por conteo y por alcanzabilidad</h3></div><p>Python usa conteo de referencias y, aparte, un recolector de ciclos. Necesitas Python 3 instalado.</p><p>Crea un archivo <code>ciclo.py</code>:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">import gc</span>
+<span class="ln">import weakref</span>
+<span class="ln"></span>
+<span class="ln">class Nodo:</span>
+<span class="ln">    pass</span>
+<span class="ln"></span>
+<span class="ln">gc.disable()                 # solo queda el conteo de referencias</span>
+<span class="ln">a = Nodo()</span>
+<span class="ln">b = Nodo()</span>
+<span class="ln">a.otro = b</span>
+<span class="ln">b.otro = a                   # un ciclo: a apunta a b y b apunta a a</span>
+<span class="ln">r = weakref.ref(a)           # una referencia débil: no cuenta</span>
+<span class="ln"></span>
+<span class="ln">del a, b                     # ya no hay raíces que lleguen a los dos objetos</span>
+<span class="ln">print(r() is None)           # ¿se liberó por conteo?</span>
+<span class="ln">print(gc.collect() &gt; 0)      # el recolector de ciclos los alcanza por alcanzabilidad</span>
+<span class="ln">print(r() is None)</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><div class="cmd-l"><code>python ciclo.py</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>python3 ciclo.py</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>Corre el programa y lee las tres líneas.</span></li><li><span>Cambia <code>a.otro = b</code> y <code>b.otro = a</code> por solo <code>a.otro = b</code> y vuelve a correr.</span></li></ol><p><b>Qué observar:</b> con el ciclo, la primera línea es <code>False</code>: el conteo no libera los objetos, porque cada uno tiene una referencia del otro. Después de <code>gc.collect()</code>, que parte de las raíces y marca lo alcanzable, la segunda línea es <code>True</code> (encontró basura) y la tercera es <code>True</code>: la referencia débil ya apunta a nada. Sin el ciclo, la primera línea es <code>True</code> sin que nadie llame al recolector: el conteo libera de inmediato.</p></div></section>
+<section><h2>Marcar y barrer (McCarthy, 1960) y la fragmentación</h2><div class="prose"><p>John McCarthy lo describió para Lisp en 1960 y es el modelo de todos los demás: una recolección tiene dos fases.</p><ol class="steps"><li><span><b>Marcar</b> (<i>mark</i>): a partir de las raíces, recorrer el grafo de punteros y marcar cada celda que se visita (en el color del campo de la cabecera).</span></li><li><span><b>Barrer</b> (<i>sweep</i>): recorrer <b>todo</b> el montículo, de la primera celda a la última. Las celdas sin marca se añaden a una <b>lista de libres</b> (<i>free list</i>); las marcadas se desmarcan para la siguiente.</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">marcar(v):</span>
+<span class="ln">    si v no es un puntero o v ya está marcada: volver</span>
+<span class="ln">    marcar v</span>
+<span class="ln">    para cada campo c de v: marcar(c)</span>
+<span class="ln"></span>
+<span class="ln">barrer():</span>
+<span class="ln">    para cada bloque b del montículo, en orden de direcciones:</span>
+<span class="ln">        si b está marcado: desmarcar b</span>
+<span class="ln">        sino: añadir b a la lista de libres (fusionándolo con el libre anterior, si es contiguo)</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div></div><div class="enunciado enunciado-teorema" id="c13-teo-marcar"><p class="enunciado-t"><b>Teorema 13.2</b> <span class="nombre">(marcar visita exactamente las celdas alcanzables)</span></p><p>Al terminar la fase de marcar, una celda está marcada si y solo si es alcanzable desde las raíces.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c13-teo-marcar">Teorema 13.2</a></summary><p>Solo se marca una celda que es una raíz o un campo de una celda ya marcada: por inducción sobre el orden de marcado, toda celda marcada tiene un camino desde una raíz. Al revés, si hay un camino <span class="math">r \to v_1 \to \dots \to v_m</span>, la raíz <span class="math">r</span> se marca, y cada <span class="math">v_i</span> se marca cuando <span class="math">v_{i-1}</span> se recorre, porque la recursión visita todos los campos. La marca evita repetir celdas y asegura que el algoritmo termina: cada celda se marca una vez. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>Con el montículo de primos, el laboratorio muestra tres recolecciones distintas según el momento. Antes de la reserva número 20, se marcan 19 celdas (todas las de <code>rango</code> ya reservadas, que están en la pila) y se liberan 0. Antes de la 31, sin la lista a la vista, se marcan 0 y se liberan 30. Antes de la 33, quedan 2 marcadas (las dos primeras de <code>filter</code>, con la pila de sombra <code>[39, 1776]</code>), se liberan 30 y el barrido deja un solo bloque libre en la dirección 1024 de 720 bytes.</p></div><figure class="fig fig-esquema" id="13-diagrama-4"><div class="lienzo"><svg viewBox="0 0 900 520" style="min-width:900px" role="img" aria-label="Marcar y barrer sobre el montículo de primos.ceiba en la asignación 33. Fila uno, antes: 32 celdas asignadas, las 30 de rango y las 2 primeras de filter. Fila dos, después de marcar: solo c30 y c31 están marcadas (azul). Fila tres, después de barrer: las 30 celdas no marcadas se unieron en un único bloque libre de 720 bytes, la lista de libres tiene un solo elemento y las dos vivas vuelven a blanco. Abajo, la fragmentación: seis bloques libres de una celda cada uno, separados por celdas vivas, suman seis celdas pero no pueden atender una petición de dos celdas seguidas.">
+<defs><marker id="c13diagrama4-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="22" class="t t-xs t-b k-red" text-anchor="start">MARCAR Y BARRER (McCARTHY, 1960) Y LA FRAGMENTACIÓN</text>
+<text x="14" y="48" class="t t-s t-b" text-anchor="start">antes: 32 celdas asignadas (c0 … c31), 8 sin usar</text>
+<rect x="14.0" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="35.8" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="57.6" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="79.4" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="101.2" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="123.0" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="144.8" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="166.6" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="188.4" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="210.20000000000002" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="232.0" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="253.8" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="275.6" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="297.40000000000003" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="319.2" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="341.0" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="362.8" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="384.6" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="406.40000000000003" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="428.2" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="450.0" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="471.8" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="493.6" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="515.4000000000001" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="537.2" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="559.0" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="580.8000000000001" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="602.6" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="624.4" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="646.2" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="668.0" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="689.8000000000001" y="56" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="711.6" y="56" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="733.4" y="56" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="755.2" y="56" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="777.0" y="56" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="798.8000000000001" y="56" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="820.6" y="56" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="842.4" y="56" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="864.2" y="56" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<text x="14" y="100" class="t t-s t-m" text-anchor="start">blanco = asignada y sin marcar; las dos últimas son lo único que el programa usa todavía.</text>
+<text x="14" y="132" class="t t-s t-b" text-anchor="start">después de marcar: lo alcanzable desde las raíces</text>
+<rect x="14.0" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="35.8" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="57.6" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="79.4" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="101.2" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="123.0" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="144.8" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="166.6" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="188.4" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="210.20000000000002" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="232.0" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="253.8" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="275.6" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="297.40000000000003" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="319.2" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="341.0" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="362.8" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="384.6" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="406.40000000000003" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="428.2" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="450.0" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="471.8" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="493.6" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="515.4000000000001" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="537.2" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="559.0" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="580.8000000000001" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="602.6" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="624.4" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="646.2" y="140" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="668.0" y="140" width="19" height="26" rx="3" class="c-red" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="689.8000000000001" y="140" width="19" height="26" rx="3" class="c-red" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="711.6" y="140" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="733.4" y="140" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="755.2" y="140" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="777.0" y="140" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="798.8000000000001" y="140" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="820.6" y="140" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="842.4" y="140" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="864.2" y="140" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<text x="14" y="184" class="t t-s t-m" text-anchor="start">se marcaron 2 celdas: c31 (raíz) y c30 (su cola). Marcar cuesta lo que hay vivo, no lo que hay en total.</text>
+<text x="14" y="216" class="t t-s t-b" text-anchor="start">después de barrer: la basura se une en un bloque libre</text>
+<rect x="14.0" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="35.8" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="57.6" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="79.4" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="101.2" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="123.0" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="144.8" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="166.6" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="188.4" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="210.20000000000002" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="232.0" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="253.8" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="275.6" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="297.40000000000003" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="319.2" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="341.0" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="362.8" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="384.6" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="406.40000000000003" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="428.2" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="450.0" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="471.8" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="493.6" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="515.4000000000001" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="537.2" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="559.0" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="580.8000000000001" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="602.6" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="624.4" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="646.2" y="224" width="19" height="26" rx="3" class="caja" style="fill:var(--paper);stroke:var(--muted);stroke-dasharray:3 2"/>
+<rect x="668.0" y="224" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="689.8000000000001" y="224" width="19" height="26" rx="3" class="caja" style="stroke:var(--muted);stroke-width:1.5"/>
+<rect x="711.6" y="224" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="733.4" y="224" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="755.2" y="224" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="777.0" y="224" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="798.8000000000001" y="224" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="820.6" y="224" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="842.4" y="224" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<rect x="864.2" y="224" width="19" height="26" rx="3" class="caja" style="fill:none;stroke:var(--line);stroke-dasharray:2 3"/>
+<text x="14" y="268" class="t t-s t-m" text-anchor="start">una sola entrada en la lista de libres: 720 bytes seguidos. Barrer cuesta lo que mide el montículo, 32 celdas.</text>
+<rect x="14" y="280" width="651.0" height="6" rx="2" class="c-enl"/>
+<text x="14" y="302" class="t t-xs t-b k-enl" text-anchor="start" style="letter-spacing:0">← bloque libre ×30 celdas</text>
+<text x="14" y="338" class="t t-xs t-b k-red" text-anchor="start">FRAGMENTACIÓN: HAY MEMORIA LIBRE, PERO EN PEDAZOS</text>
+<rect x="14" y="352" width="32" height="36" rx="4" class="c-red"/>
+<text x="30" y="374" class="t t-xs" text-anchor="middle" style="letter-spacing:0">viva</text>
+<rect x="50" y="352" width="32" height="36" rx="4" class="caja" style="fill:var(--paper);stroke-dasharray:3 2;opacity:.8"/>
+<text x="66" y="374" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">libre</text>
+<rect x="86" y="352" width="32" height="36" rx="4" class="c-red"/>
+<text x="102" y="374" class="t t-xs" text-anchor="middle" style="letter-spacing:0">viva</text>
+<rect x="122" y="352" width="32" height="36" rx="4" class="caja" style="fill:var(--paper);stroke-dasharray:3 2;opacity:.8"/>
+<text x="138" y="374" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">libre</text>
+<rect x="158" y="352" width="32" height="36" rx="4" class="c-red"/>
+<text x="174" y="374" class="t t-xs" text-anchor="middle" style="letter-spacing:0">viva</text>
+<rect x="194" y="352" width="32" height="36" rx="4" class="caja" style="fill:var(--paper);stroke-dasharray:3 2;opacity:.8"/>
+<text x="210" y="374" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">libre</text>
+<rect x="230" y="352" width="32" height="36" rx="4" class="c-red"/>
+<text x="246" y="374" class="t t-xs" text-anchor="middle" style="letter-spacing:0">viva</text>
+<rect x="266" y="352" width="32" height="36" rx="4" class="caja" style="fill:var(--paper);stroke-dasharray:3 2;opacity:.8"/>
+<text x="282" y="374" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">libre</text>
+<rect x="302" y="352" width="32" height="36" rx="4" class="c-red"/>
+<text x="318" y="374" class="t t-xs" text-anchor="middle" style="letter-spacing:0">viva</text>
+<rect x="338" y="352" width="32" height="36" rx="4" class="caja" style="fill:var(--paper);stroke-dasharray:3 2;opacity:.8"/>
+<text x="354" y="374" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">libre</text>
+<rect x="374" y="352" width="32" height="36" rx="4" class="c-red"/>
+<text x="390" y="374" class="t t-xs" text-anchor="middle" style="letter-spacing:0">viva</text>
+<rect x="410" y="352" width="32" height="36" rx="4" class="caja" style="fill:var(--paper);stroke-dasharray:3 2;opacity:.8"/>
+<text x="426" y="374" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">libre</text>
+<text x="14" y="410" class="t t-s" text-anchor="start">6 celdas libres sumadas = 144 bytes, pero el mayor bloque libre mide 24.</text>
+<text x="14" y="428" class="t t-s" text-anchor="start">Una petición de 48 bytes (una tupla de 5 campos) falla aunque «haya» memoria.</text>
+<rect x="470" y="340" width="420" height="128" rx="7" class="c-tra"/>
+<text x="484" y="362" class="t t-b" text-anchor="start">Qué hace cada familia con la fragmentación</text>
+<text x="484" y="384" class="t t-s" text-anchor="start">Marcar y barrer: unir vecinos libres (coalescencia) y</text>
+<text x="484" y="402" class="t t-s" text-anchor="start">listas de libres por tamaño; no mueve objetos.</text>
+<text x="484" y="420" class="t t-s" text-anchor="start">Marcar y compactar: desliza lo vivo hacia un extremo.</text>
+<text x="484" y="438" class="t t-s" text-anchor="start">Copia (Cheney): copia lo vivo al otro espacio; el destino</text>
+<text x="484" y="456" class="t t-s" text-anchor="start">queda compacto y asignar es sumar a un puntero.</text>
+<text x="14" y="492" class="t t-s t-m" text-anchor="start">El recolector del módulo une bloques libres vecinos al barrer y asigna por primer ajuste (cortando la cola del bloque).</text>
+<text x="14" y="510" class="t t-s t-m" text-anchor="start">Con las 30 celdas de rango unidas, las 8 asignaciones siguientes salen de ese bloque, de arriba hacia abajo.</text>
+</svg></div><figcaption><b>Marcar y barrer, y la fragmentación.</b> Arriba, un montículo con celdas vivas (oscuras) y basura (claras) intercaladas; abajo, el resultado del barrido: la lista de libres tiene huecos pequeños separados por celdas vivas. Un objeto grande no cabe en ningún hueco aunque la suma de los huecos sea suficiente. Eso es la <b>fragmentación externa</b> (<i>external fragmentation</i>): memoria libre que no se puede usar porque está partida en huecos.</figcaption></figure><div class="prose"><p>Hay costos reales. <b>El barrido recorre todo el montículo</b>, vivo o no: su costo es proporcional al tamaño del montículo. <b>La recursión de marcar</b> usa pila, y una lista de un millón de celdas hace una recursión de un millón de niveles: los recolectores reales usan una <b>pila de marcado explícita</b> o la inversión de punteros (Schorr y Waite, 1967) para no desbordar. Y <b>la fragmentación</b>: tras muchas rondas, el montículo queda lleno de huecos pequeños. Para reservar, el montículo usa la lista de libres con una política de <b>primer ajuste</b> (<i>first fit</i>, el primer hueco donde quepa): si el hueco es más grande que lo que se pide, se parte y se devuelve el resto a la lista. La <b>fusión</b> de huecos contiguos en el barrido reduce el problema pero no lo elimina. La solución estructural es <b>mover</b> los objetos para compactar el montículo, como hace el siguiente algoritmo.</p></div></section>
+<section><h2>Cheney: copiar los vivos</h2><div class="prose"><p>C. J. Cheney publicó en 1970 un recolector que no marca ni barre: <b>copia</b>. El montículo se divide en dos mitades iguales, <b>origen</b> (<i>from-space</i>) y <b>destino</b> (<i>to-space</i>). El programa reserva solo en el origen. Al llenarse, se copian a la otra mitad las celdas alcanzables, se intercambian los papeles y el origen entero se descarta de una vez.</p><p>El truco es hacerlo <b>sin pila ni recursión</b>, con dos punteros en el destino:</p><ul><li><code>scan</code>: la próxima celda copiada cuyos campos todavía hay que revisar.</li><li><code>libre</code>: dónde se copiará la siguiente celda (<i>free</i> en la literatura).</li></ul><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">recolectar():</span>
+<span class="ln">    scan = libre = inicio del destino</span>
+<span class="ln">    para cada raíz r:</span>
+<span class="ln">        r = copiar(r)</span>
+<span class="ln">    mientras scan &lt; libre:</span>
+<span class="ln">        para cada campo c de la celda en scan:</span>
+<span class="ln">            c = copiar(c)</span>
+<span class="ln">        scan += tamaño de esa celda</span>
+<span class="ln"></span>
+<span class="ln">copiar(v):</span>
+<span class="ln">    si v no es un puntero al origen: devolver v</span>
+<span class="ln">    si v ya fue copiada (tiene un puntero de reenvío): devolver el destino que ahí se guarda</span>
+<span class="ln">    copiar v byte a byte en libre; dejar en v un puntero de reenvío a libre</span>
+<span class="ln">    libre += tamaño de v</span>
+<span class="ln">    devolver la nueva dirección</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>El <b>puntero de reenvío</b> (<i>forwarding pointer</i>) es lo que mantiene la integridad: si dos celdas apuntan a la misma, una vez copiada, la otra recibe la misma dirección nueva, y los ciclos terminan. Las celdas entre <code>scan</code> y <code>libre</code> son el borde de la exploración, y por eso la cola de procesamiento es el propio destino.</p></div><figure class="fig fig-comparacion" id="13-diagrama-5"><div class="lienzo"><svg viewBox="0 0 900 500" style="min-width:900px" role="img" aria-label="La copia de Cheney en un instante intermedio, con un montículo de doce celdas numeradas por su cabeza, de 1 a 12, donde viven las de cabeza par; la raíz apunta a la celda de cabeza 12. El espacio de origen tiene las celdas de cabeza 12, 10 y 8 ya copiadas, marcadas con un puntero de reenvío a su nueva dirección; las de cabeza 6, 4 y 2 siguen sin copiar y las de cabeza impar son basura que nunca se visita. El espacio de destino tiene tres celdas copiadas en las direcciones 0, 3 y 6; el puntero scan está en la dirección 6, la tercera copia, cuya cola todavía apunta al origen; el puntero libre está en 9. El trabajo hecho es proporcional a lo vivo.">
+<defs><marker id="c13diagrama5-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="22" class="t t-xs t-b k-red" text-anchor="start">CHENEY (1970): COPIAR LO VIVO CON DOS PUNTEROS, scan Y libre</text>
+<text x="14" y="52" class="t t-xs t-b k-red" text-anchor="start">ESPACIO DE ORIGEN (from): doce celdas (cabezas 1 a 12), las de cabeza par están vivas</text>
+<rect x="10" y="62" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.55"/>
+<text x="44" y="80" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@0</text>
+<text x="44" y="100" class="t t-s t-mono" text-anchor="middle">1 | []</text>
+<text x="44" y="113" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">basura</text>
+<rect x="83" y="62" width="68" height="56" rx="6" class="caja"/>
+<text x="117" y="80" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@3</text>
+<text x="117" y="100" class="t t-s t-mono" text-anchor="middle">2 | []</text>
+<rect x="156" y="62" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.55"/>
+<text x="190" y="80" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@6</text>
+<text x="190" y="100" class="t t-s t-mono" text-anchor="middle">3 | []</text>
+<text x="190" y="113" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">basura</text>
+<rect x="229" y="62" width="68" height="56" rx="6" class="caja"/>
+<text x="263" y="80" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@9</text>
+<text x="263" y="100" class="t t-s t-mono" text-anchor="middle">4 | →@3</text>
+<rect x="302" y="62" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.55"/>
+<text x="336" y="80" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@12</text>
+<text x="336" y="100" class="t t-s t-mono" text-anchor="middle">5 | []</text>
+<text x="336" y="113" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">basura</text>
+<rect x="375" y="62" width="68" height="56" rx="6" class="caja"/>
+<text x="409" y="80" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@15</text>
+<text x="409" y="100" class="t t-s t-mono" text-anchor="middle">6 | →@9</text>
+<rect x="448" y="62" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.55"/>
+<text x="482" y="80" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@18</text>
+<text x="482" y="100" class="t t-s t-mono" text-anchor="middle">7 | []</text>
+<text x="482" y="113" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">basura</text>
+<rect x="521" y="62" width="68" height="56" rx="6" class="c-fis" stroke-dasharray="5 4"/>
+<text x="555" y="80" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@21</text>
+<text x="555" y="104" class="t t-s t-b t-mono k-apl" text-anchor="middle">↦ @6</text>
+<rect x="594" y="62" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.55"/>
+<text x="628" y="80" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@24</text>
+<text x="628" y="100" class="t t-s t-mono" text-anchor="middle">9 | []</text>
+<text x="628" y="113" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">basura</text>
+<rect x="667" y="62" width="68" height="56" rx="6" class="c-fis" stroke-dasharray="5 4"/>
+<text x="701" y="80" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@27</text>
+<text x="701" y="104" class="t t-s t-b t-mono k-apl" text-anchor="middle">↦ @3</text>
+<rect x="740" y="62" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.55"/>
+<text x="774" y="80" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@30</text>
+<text x="774" y="100" class="t t-s t-mono" text-anchor="middle">11 | []</text>
+<text x="774" y="113" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">basura</text>
+<rect x="813" y="62" width="68" height="56" rx="6" class="c-fis" stroke-dasharray="5 4"/>
+<text x="847" y="80" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@33</text>
+<text x="847" y="104" class="t t-s t-b t-mono k-apl" text-anchor="middle">↦ @0</text>
+<text x="14" y="142" class="t t-xs t-b k-red" text-anchor="start">ESPACIO DE DESTINO (to): lo copiado, sin huecos</text>
+<text x="748" y="142" class="t t-s t-b k-red" text-anchor="start">raíz → @0</text>
+<rect x="10" y="152" width="68" height="56" rx="6" class="c-red"/>
+<text x="44" y="170" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@0</text>
+<text x="44" y="192" class="t t-s t-mono" text-anchor="middle">12 | →@3</text>
+<rect x="83" y="152" width="68" height="56" rx="6" class="c-red"/>
+<text x="117" y="170" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@3</text>
+<text x="117" y="192" class="t t-s t-mono" text-anchor="middle">10 | →@6</text>
+<rect x="156" y="152" width="68" height="56" rx="6" class="c-red"/>
+<text x="190" y="170" class="t t-xs t-m t-mono" text-anchor="middle" style="letter-spacing:0">@6</text>
+<text x="190" y="192" class="t t-s t-mono t-b k-apl" text-anchor="middle">8 | →@15</text>
+<rect x="229" y="152" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.5"/>
+<rect x="302" y="152" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.5"/>
+<rect x="375" y="152" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.5"/>
+<rect x="448" y="152" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.5"/>
+<rect x="521" y="152" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.5"/>
+<rect x="594" y="152" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.5"/>
+<rect x="667" y="152" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.5"/>
+<rect x="740" y="152" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.5"/>
+<rect x="813" y="152" width="68" height="56" rx="6" class="caja" style="stroke-dasharray:2 4;opacity:.5"/>
+<text x="190" y="228" class="t t-xs t-b k-fis" text-anchor="middle" style="letter-spacing:0">▲ scan = 6</text>
+<text x="263" y="244" class="t t-xs t-b k-red" text-anchor="middle" style="letter-spacing:0">▲ libre = 9</text>
+<rect x="10" y="268" width="880" height="224" rx="7" class="caja"/>
+<text x="24" y="290" class="t t-b" text-anchor="start">El algoritmo</text>
+<text x="24" y="314" class="t t-s" text-anchor="start">1. Copiar los objetos a los que apuntan las raíces al destino, dejando en cada cabecera vieja un puntero de reenvío (↦).</text>
+<text x="24" y="336" class="t t-s" text-anchor="start">2. Mientras scan &lt; libre: tomar el objeto en scan y, por cada campo que apunta al origen, copiarlo (si no tiene reenvío) y actualizar el campo.</text>
+<text x="24" y="358" class="t t-s" text-anchor="start">3. Un campo cuyo destino ya tiene reenvío solo se actualiza: así se conserva la compartición y los ciclos terminan.</text>
+<text x="24" y="380" class="t t-s" text-anchor="start">4. Cuando scan alcanza a libre, todo lo vivo está copiado. El origen entero es memoria libre y los espacios intercambian papeles.</text>
+<text x="24" y="414" class="t t-s t-b k-red" text-anchor="start">La región entre scan y libre es la cola de la búsqueda en anchura: no hace falta pila ni recursión.</text>
+<text x="24" y="436" class="t t-s" text-anchor="start">Costo: proporcional a lo vivo (aquí 6 de 12 celdas), no al tamaño del montículo. Asignar es avanzar un puntero. Precio: la mitad del montículo queda reservada.</text>
+<text x="24" y="458" class="t t-s t-m" text-anchor="start">Algoritmo de C. J. Cheney, «A nonrecursive list compacting algorithm», 1970; usado en el vivero de muchos recolectores generacionales.</text>
+</svg></div><figcaption><b>Cheney sobre la lista de primos.</b> Dos mitades del montículo: el origen (con celdas vivas y basura) y el destino. Los punteros <code>scan</code> y <code>libre</code> parten juntos del inicio del destino; <code>libre</code> avanza cada vez que se copia una celda, <code>scan</code> cada vez que se revisan sus campos, y el algoritmo termina cuando se alcanzan. Las celdas del origen que se copiaron dejan un puntero de reenvío.</figcaption></figure><div class="enunciado enunciado-teorema" id="c13-teo-cheney"><p class="enunciado-t"><b>Teorema 13.3</b> <span class="nombre">(Cheney termina, y lo copiado es exactamente lo alcanzable)</span></p><p>El recolector de Cheney termina en tiempo proporcional a la cantidad de celdas <b>vivas</b>, y al terminar el destino contiene una copia de cada celda alcanzable, una sola vez, con todos los punteros ya actualizados.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c13-teo-cheney">Teorema 13.3</a></summary><p>Invariante: las celdas del destino antes de <code>scan</code> ya tienen todos sus campos apuntando al destino; las que hay entre <code>scan</code> y <code>libre</code> están copiadas pero con campos que aún apuntan al origen (o a nada). Cada paso del bucle avanza <code>scan</code>, y <code>scan</code> nunca supera a <code>libre</code>; como cada celda alcanzable se copia a lo sumo una vez (el reenvío evita duplicar), <code>libre</code> está acotado por el tamaño de lo vivo, y el bucle termina. Al terminar, <code>scan = libre</code>: no quedan campos por revisar, y por la invariante todos apuntan al destino. Toda celda alcanzable se copió porque es una raíz o es un campo de una celda alcanzable, que fue revisada. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>El costo es <b>proporcional a lo vivo</b>, no al montículo: si el 99% es basura, la recolección es casi gratuita. Y compacta. A cambio, <b>gasta la mitad de la memoria</b> y mueve objetos, de modo que todos los punteros deben conocerse (hace falta un recolector preciso, con mapas de pila). La lista de primos lo muestra: con las 30 celdas de <code>rango</code> ya muertas, copiar las 2 vivas de <code>filter</code> cuesta 2 copias, y barrer costaría recorrer las 32 celdas reservadas hasta ese punto.</p></div><div class="lab" id="13-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Cheney paso a paso sobre tres montículos</h3></div><p class="hint">Elige un escenario (la lista de primos con 40 celdas, un ciclo con <code>ref</code>, clausura y compartición, o una alternancia de reservas), y avanza un paso a la vez: cada copia, cada reenvío, cada movimiento de <code>scan</code> y <code>libre</code>. Mira cómo una celda compartida se copia una sola vez y cómo el ciclo termina.</p><style>
+[id="13-lab-2"] .l132-tit{font:700 .72rem var(--f-display);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+[id="13-lab-2"] .l132-lienzo{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px;overflow:auto}
+[id="13-lab-2"] .l132-lienzo svg{display:block;width:100%;height:auto;min-width:600px}
+[id="13-lab-2"] .l132-o{fill:var(--card);stroke:var(--muted);stroke-width:1.4}
+[id="13-lab-2"] .l132-o.fwd{fill:var(--warm-soft);stroke:var(--warm);stroke-dasharray:4 3}
+[id="13-lab-2"] .l132-o.bas{fill:var(--paper);stroke:var(--line);stroke-dasharray:2 4}
+[id="13-lab-2"] .l132-o.nuevo{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.8}
+[id="13-lab-2"] .l132-o.ahora{stroke:var(--warm);stroke-width:3.2}
+[id="13-lab-2"] .l132-t{font:600 10.5px var(--f-mono);fill:var(--ink)}
+[id="13-lab-2"] .l132-t.m{fill:var(--muted)}
+[id="13-lab-2"] .l132-t.p{fill:var(--accent);font-weight:700}
+[id="13-lab-2"] .l132-t.w{fill:var(--warm);font-weight:700}
+[id="13-lab-2"] .l132-mk{font:700 10px var(--f-mono);fill:var(--warm)}
+[id="13-lab-2"] .l132-raices{display:flex;flex-wrap:wrap;gap:6px}
+[id="13-lab-2"] .l132-raices span{border:1.5px solid var(--line);border-radius:6px;padding:3px 9px;background:var(--card);font:600 .82rem var(--f-mono)}
+</style>
+<div class="opciones">
+  <label>Montículo de partida
+    <select id="l132-s" aria-label="Elegir un montículo de partida">
+      <option value="primos">El de primos.ceiba: 40 celdas, 10 vivas</option>
+      <option value="ciclo">Con un ciclo (ref y clausura) y un objeto compartido</option>
+      <option value="alterna">Celdas vivas y basura alternadas</option>
+    </select>
+  </label>
+</div>
+<div class="btns"><button type="button" id="l132-ini">⏮ Inicio</button><button type="button" id="l132-ant">◀ Paso</button><button type="button" id="l132-sig">Paso ▶</button><button type="button" id="l132-fin">Al final ⏭</button></div>
+<input type="range" id="l132-r" min="0" max="0" value="0" aria-label="Paso de la recolección">
+<div class="l132-tit">Las raíces (cada una se actualiza al objeto nuevo)</div>
+<div class="l132-raices" id="l132-ra"></div>
+<div class="l132-tit">Espacio de origen (from) y espacio de destino (to)</div>
+<div class="l132-lienzo" id="l132-v"></div>
+<div class="readout texto" id="l132-out" aria-live="polite"><span></span></div>
+<p class="hint">Cada caja es un objeto: su dirección (en palabras), su etiqueta y sus campos (<code>→@k</code> es un puntero). Con trazo discontinuo naranja, un objeto ya copiado, con su puntero de reenvío. Mira el montículo con el ciclo: la <code>ref</code> apunta a una tupla (una lista y una clausura) y la clausura apunta de vuelta a la <code>ref</code>, y Cheney no se pierde porque el reenvío le dice que ya la copió. Y con el de <code>primos.ceiba</code>: el trabajo es proporcional a las 10 celdas vivas, no a las 40 del montículo.</p></div></section>
+<section><h2>Hipótesis generacional y barreras de escritura</h2><div class="prose"><p>Los programas reales cumplen la <b>hipótesis generacional débil</b> (<i>weak generational hypothesis</i>): la mayoría de los objetos mueren jóvenes. Lo que sobrevive a una recolección tiende a sobrevivir mucho más.</p><p>Un <b>recolector generacional</b> (Lieberman y Hewitt, 1983; Ungar, 1984) divide el montículo en <b>generaciones</b>: una <b>nueva</b> pequeña (<i>young</i>, <i>nursery</i>) donde se reserva todo, y una <b>vieja</b> (<i>old</i>) donde se promueve lo que sobrevive. La nueva se recolecta a menudo, con un copiador como el de Cheney: cuesta lo que sobrevive, que es poco. La vieja se recolecta rara vez y con otro algoritmo. El resultado son pausas cortas casi siempre.</p><p>Hay un problema: para recolectar solo la nueva, ¿de dónde salen las raíces? Además de las raíces normales, hay objetos <b>viejos que apuntan a nuevos</b> (el caso típico: una <code>ref</code> vieja a la que se le asigna una celda recién creada). Para no recorrer toda la generación vieja, se usa una <b>barrera de escritura</b> (<i>write barrier</i>): un trozo de código que el compilador agrega a <b>cada escritura</b> de un puntero en el montículo, y que anota «esta posición vieja ahora apunta a algo nuevo». La implementación común es una <b>tabla de tarjetas</b> (<i>card table</i>): la memoria vieja se divide en tarjetas de unos 512 bytes, y la barrera marca la tarjeta que se escribió. En una recolección menor, solo se recorren las tarjetas marcadas.</p></div><figure class="fig fig-comparacion" id="13-diagrama-6"><div class="lienzo"><svg viewBox="0 0 900 500" style="min-width:900px" role="img" aria-label="Dos ideas para acortar las pausas. A la izquierda, la hipótesis generacional: un vivero pequeño donde se asigna y se recolecta seguido, copiando solo los pocos supervivientes a la generación vieja, que casi no se recolecta. Una escritura que hace apuntar un objeto viejo a uno joven marca una tarjeta sucia en la tabla de tarjetas, y el recolector menor la trata como raíz: es la barrera de escritura. A la derecha, el marcado tricolor: blanco es no visitado, gris es visitado con hijos pendientes y negro es visitado del todo. Invariante: ningún negro apunta a un blanco. Si el programa escribe un puntero a un blanco en un objeto negro mientras el recolector trabaja, la barrera pinta de gris al blanco para no perderlo.">
+<defs><marker id="c13diagrama6-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="22" class="t t-xs t-b k-red" text-anchor="start">GENERACIONES Y BARRERA DE ESCRITURA (IZQUIERDA) · MARCADO TRICOLOR (DERECHA)</text>
+<rect x="10" y="40" width="430" height="450" rx="7" class="caja"/>
+<text x="225" y="62" class="t t-b" text-anchor="middle">La hipótesis generacional: casi todo muere joven</text>
+<rect x="24" y="80" width="200" height="110" rx="7" class="c-enl"/>
+<text x="124" y="100" class="t t-s t-b" text-anchor="middle">Generación joven (vivero)</text>
+<rect x="34" y="112" width="38" height="26" rx="4" class="caja" style="opacity:.55"/>
+<rect x="80" y="112" width="38" height="26" rx="4" class="caja"/>
+<rect x="126" y="112" width="38" height="26" rx="4" class="caja" style="opacity:.55"/>
+<rect x="172" y="112" width="38" height="26" rx="4" class="caja" style="opacity:.55"/>
+<rect x="34" y="146" width="38" height="26" rx="4" class="caja" style="opacity:.55"/>
+<rect x="80" y="146" width="38" height="26" rx="4" class="caja"/>
+<rect x="126" y="146" width="38" height="26" rx="4" class="caja" style="opacity:.55"/>
+<rect x="172" y="146" width="38" height="26" rx="4" class="caja" style="opacity:.55"/>
+<text x="124" y="183" class="t t-xs" text-anchor="middle" style="letter-spacing:0">se asigna aquí; se recolecta seguido</text>
+<rect x="244" y="80" width="180" height="110" rx="7" class="c-red"/>
+<text x="334" y="100" class="t t-s t-b" text-anchor="middle">Generación vieja</text>
+<rect x="254" y="112" width="46" height="26" rx="4" class="caja"/>
+<rect x="308" y="112" width="46" height="26" rx="4" class="caja"/>
+<rect x="362" y="112" width="46" height="26" rx="4" class="caja"/>
+<rect x="254" y="146" width="46" height="26" rx="4" class="caja"/>
+<rect x="308" y="146" width="46" height="26" rx="4" class="caja"/>
+<rect x="362" y="146" width="46" height="26" rx="4" class="caja"/>
+<text x="334" y="183" class="t t-xs" text-anchor="middle" style="letter-spacing:0">casi no se recolecta</text>
+<path d="M226 150 L 242 150" class="ln" fill="none" marker-end="url(#c13diagrama6-m)"/>
+<text x="124" y="202" class="t t-xs k-enl t-b" text-anchor="middle" style="letter-spacing:0">los supervivientes se promueven →</text>
+<text x="24" y="216" class="t t-s" text-anchor="start">Recolección menor: copiar (Cheney) los pocos</text>
+<text x="24" y="232" class="t t-s" text-anchor="start">supervivientes del vivero; el costo es lo vivo.</text>
+<text x="24" y="262" class="t t-xs t-b k-red" text-anchor="start">BARRERA DE ESCRITURA</text>
+<text x="24" y="282" class="t t-s" text-anchor="start">Un objeto viejo que apunta a uno joven:</text>
+<text x="24" y="298" class="t t-s t-mono" text-anchor="start">xs.cola := nuevo  (si xs está en la generación vieja)</text>
+<rect x="24" y="312" width="190" height="40" rx="7" class="c-apl"/>
+<text x="119" y="336" class="t t-s t-b" text-anchor="middle">objeto viejo  xs</text>
+<rect x="300" y="312" width="124" height="40" rx="7" class="c-enl"/>
+<text x="362" y="336" class="t t-s t-b" text-anchor="middle">objeto joven</text>
+<path d="M214 332L298 332" class="ln" marker-end="url(#c13diagrama6-m)"/>
+<text x="24" y="380" class="t t-s" text-anchor="start">Tabla de tarjetas (una por cada 512 bytes de la vieja):</text>
+<rect x="24" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="49" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="74" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="99" y="390" width="22" height="22" rx="3" class="c-fis"/>
+<rect x="124" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="149" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="174" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="199" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="224" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="249" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="274" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="299" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="324" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="349" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="374" y="390" width="22" height="22" rx="3" class="caja"/>
+<rect x="399" y="390" width="22" height="22" rx="3" class="caja"/>
+<text x="110" y="428" class="t t-xs k-fis t-b" text-anchor="middle" style="letter-spacing:0">▲ sucia</text>
+<text x="24" y="450" class="t t-s" text-anchor="start">El recolector menor trata las tarjetas sucias como raíces:</text>
+<text x="24" y="466" class="t t-s" text-anchor="start">sin ellas se perdería el objeto joven apuntado.</text>
+<rect x="460" y="40" width="430" height="450" rx="7" class="caja"/>
+<text x="675" y="62" class="t t-b" text-anchor="middle">Marcado tricolor (Dijkstra y colegas, 1978)</text>
+<circle cx="520" cy="120" r="22" class="c-red" style="fill:var(--ink);stroke:var(--ink)"/>
+<text x="520" y="125" class="t t-b t-mono" text-anchor="middle" style="fill:var(--card)">A</text>
+<circle cx="620" cy="120" r="22" class="c-fis"/>
+<text x="620" y="125" class="t t-b t-mono" text-anchor="middle">B</text>
+<circle cx="720" cy="120" r="22" class="caja"/>
+<text x="720" y="125" class="t t-b t-mono" text-anchor="middle">C</text>
+<circle cx="620" cy="200" r="22" class="caja"/>
+<text x="620" y="205" class="t t-b t-mono" text-anchor="middle">D</text>
+<path d="M542 120L596 120" class="ln" marker-end="url(#c13diagrama6-m)"/>
+<path d="M642 120L696 120" class="ln" marker-end="url(#c13diagrama6-m)"/>
+<text x="520" y="160" class="t t-xs t-b" text-anchor="middle">negro</text>
+<text x="620" y="160" class="t t-xs t-b k-fis" text-anchor="middle">gris</text>
+<text x="720" y="160" class="t t-xs t-m t-b" text-anchor="middle">blanco</text>
+<text x="620" y="236" class="t t-xs t-m t-b" text-anchor="middle">blanco</text>
+<text x="474" y="266" class="t t-s t-b k-red" text-anchor="start">Invariante: ningún negro apunta a un blanco.</text>
+<text x="474" y="286" class="t t-s" text-anchor="start">Mientras el recolector trabaja, el programa escribe</text>
+<text x="474" y="302" class="t t-s" text-anchor="start">A.campo := D (D blanco, y la única vía a D era B → D que el programa borra).</text>
+<path d="M530 140 C 560 200, 580 215, 596 205" class="ln ln-d" fill="none" marker-end="url(#c13diagrama6-m)" style="stroke:var(--warm)"/>
+<text x="474" y="330" class="t t-s" text-anchor="start">Sin barrera: A es negro y no se vuelve a mirar, B ya terminó:</text>
+<text x="474" y="346" class="t t-s t-b k-red" text-anchor="start">D queda blanco y se libera aunque A lo apunta.</text>
+<rect x="474" y="366" width="402" height="108" rx="7" class="c-enl"/>
+<text x="486" y="388" class="t t-s t-b" text-anchor="start">La barrera de escritura mantiene el invariante</text>
+<text x="486" y="408" class="t t-s" text-anchor="start">Insertar (Dijkstra): al guardar un puntero, pintar de gris</text>
+<text x="486" y="424" class="t t-s" text-anchor="start">el destino. Instantánea (Yuasa): al borrar un puntero, pintar</text>
+<text x="486" y="440" class="t t-s" text-anchor="start">de gris lo que se pierde. Así el recolector puede trabajar</text>
+<text x="486" y="456" class="t t-s" text-anchor="start">concurrente con el programa, con pausas muy cortas.</text>
+</svg></div><figcaption><b>Generaciones y marcado tricolor.</b> A la izquierda, la generación nueva (con una <code>ref</code> vieja que apunta a una celda nueva, anotada en la tabla de tarjetas) y la vieja, con la flecha de promoción para lo que sobrevive. A la derecha, las tres sombras del marcado tricolor: blanco (sin visitar, candidato a basura), gris (visitado, con campos por revisar) y negro (visitado y revisado), y la regla que ninguna celda negra debe apuntar a una blanca sin que el recolector se entere.</figcaption></figure><div class="prose"><p>En Ceiba, <code>ref</code> es la única forma de mutación, y por tanto el único lugar donde pondría una barrera: una celda inmutable (<code>cons</code>, tupla) solo apunta a lo que ya existía cuando se creó, es decir, a objetos más viejos. Casi todas las flechas van de lo nuevo a lo viejo, y las barreras casi no hacen falta.</p></div><div class="lab" id="13-lab-3"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Un modelo de pausas: generacional frente a un solo espacio</h3></div><p class="hint">Un modelo con costos simples (copiar 1 ms por MB, marcar 1,5 ms, barrer 0,1 ms, arranque de 0,3 ms, 24 MB vivos, una ventana de 20 segundos). Ajusta la tasa de reserva y la fracción que sobrevive. Con 10% de supervivencia, el tiempo total en el recolector cae del 4,4% al 1,8% con generaciones, pero la pausa mayor es parecida (48,3 ms frente a 49,1 ms); con 3% ni siquiera hay recolección mayor y la pausa más larga cae a 0,5 ms; con un 40% (una caché), el generacional empeora: 5,8% frente a 4,4%.</p><style>
+[id="13-lab-3"] .l133-tit{font:700 .72rem var(--f-display);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+[id="13-lab-3"] .l133-ctl{display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 10px;font:600 .82rem var(--f-display);color:var(--muted)}
+[id="13-lab-3"] .l133-ctl input{grid-column:1/-1;width:100%;accent-color:var(--accent)}
+[id="13-lab-3"] .l133-ctl output{font-family:var(--f-mono);color:var(--accent)}
+[id="13-lab-3"] .l133-lienzo{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px;overflow:auto}
+[id="13-lab-3"] .l133-lienzo svg{display:block;width:100%;height:auto;min-width:560px}
+[id="13-lab-3"] .l133-chips{display:flex;flex-wrap:wrap;gap:6px}
+[id="13-lab-3"] .l133-chips button{font:600 .8rem var(--f-display);padding:5px 9px}
+[id="13-lab-3"] .l133-b{stroke-width:2}
+[id="13-lab-3"] .l133-t{font:600 10.5px var(--f-mono);fill:var(--muted)}
+[id="13-lab-3"] .l133-tab{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+[id="13-lab-3"] .l133-tab table{border-collapse:collapse;width:100%;font:500 .82rem var(--f-mono)}
+[id="13-lab-3"] .l133-tab th,[id="13-lab-3"] .l133-tab td{padding:4px 9px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+[id="13-lab-3"] .l133-tab th:first-child,[id="13-lab-3"] .l133-tab td:first-child{text-align:left}
+[id="13-lab-3"] .l133-tab th{font:700 .7rem var(--f-display);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+</style>
+<div class="l133-chips" id="l133-ch" aria-label="Cargas de ejemplo"></div>
+<div class="ctls">
+  <div class="l133-ctl"><span>Tasa de asignación (MB por segundo)</span><output id="l133-rv"></output><input type="range" id="l133-r" min="10" max="400" step="10" value="100" aria-label="Tasa de asignación"></div>
+  <div class="l133-ctl"><span>Generación joven (MB)</span><output id="l133-nv"></output><input type="range" id="l133-n" min="1" max="64" step="1" value="8" aria-label="Tamaño de la generación joven"></div>
+  <div class="l133-ctl"><span>Sobreviven a cada recolección menor (%)</span><output id="l133-sv"></output><input type="range" id="l133-s" min="1" max="60" step="1" value="10" aria-label="Porcentaje de supervivientes"></div>
+  <div class="l133-ctl"><span>Montículo total (MB)</span><output id="l133-hv"></output><input type="range" id="l133-h" min="64" max="512" step="16" value="128" aria-label="Montículo total"></div>
+</div>
+<div class="l133-tit">Pausas del programa durante 20 segundos (la altura es la duración de cada pausa)</div>
+<div class="l133-lienzo" id="l133-v"></div>
+<div class="l133-tab" id="l133-t"></div>
+<div class="readout texto" id="l133-out" aria-live="polite"><span></span></div>
+<p class="hint">Modelo didáctico con costos fijos: copiar 1 MB cuesta 1 ms, marcar 1 MB vivo cuesta 1,5 ms, barrer 1 MB de montículo cuesta 0,1 ms, y cada recolección tiene 0,3 ms de arranque; hay 24 MB de datos vivos de larga duración. Sube la generación joven: las pausas menores se espacian pero cada una dura más. Bájala a 1 MB con una tasa alta: la recolección menor se dispara cientos de veces por segundo. Sube los supervivientes al 40 %: la vieja se llena de basura y aparecen más recolecciones mayores, que es lo que pasa con una caché.</p></div></section>
+<section><h2>Incremental y concurrente: el marcado tricolor</h2><div class="prose"><p>Marcar de un tirón <b>detiene</b> el programa (<i>stop the world</i>) y la pausa crece con lo vivo. Para repartirla, se hace <b>incremental</b> (el recolector trabaja en trozos pequeños, alternando con el programa) o <b>concurrente</b> (corre en otro hilo a la vez). Pero entonces el programa, el <b>mutador</b> (<i>mutator</i>), cambia el grafo mientras el recolector lo recorre.</p><p>El <b>marcado tricolor</b> (Dijkstra, Lamport, Martin, Scholten y Steffens, 1978) lo describe con tres colores: <b>blanco</b> (no visitado), <b>gris</b> (visitado, con campos pendientes) y <b>negro</b> (visitado y con todos sus campos revisados). Se marca hasta que no queda ningún gris; lo que sigue blanco es basura.</p></div><div class="enunciado enunciado-teorema" id="c13-teo-tricolor"><p class="enunciado-t"><b>Teorema 13.4</b> <span class="nombre">(la invariante tricolor fuerte garantiza que no se libera nada vivo)</span></p><p>Si en todo momento ningún objeto negro apunta a uno blanco, entonces, cuando no queden grises, todo objeto alcanzable es negro.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c13-teo-tricolor">Teorema 13.4</a></summary><p>Supón que al terminar un objeto alcanzable <span class="math">v</span> es blanco, con un camino desde una raíz. Las raíces son grises o negras; sea <span class="math">u</span> el último objeto del camino que no es blanco (negro, porque no quedan grises) y <span class="math">w</span> su sucesor, blanco. Entonces un negro apunta a un blanco, lo que contradice la invariante. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>El mutador puede romper la invariante: si guarda un puntero a un blanco en un negro (y borra el único otro camino), el blanco se perdería. Dos <b>barreras</b> lo impiden. La <b>barrera de inserción</b> (<i>insertion barrier</i>) de Dijkstra pinta de gris el objeto al que se apunta cada vez que se escribe un puntero (conserva la invariante fuerte). La <b>barrera de instantánea</b> de Yuasa (<i>snapshot at the beginning</i>) pinta de gris el objeto que <b>se pierde</b> al sobrescribir (preserva todo lo que era alcanzable al comenzar el marcado, aunque se vuelva basura durante él). La primera deja morir objetos nuevos antes; la segunda, los trata a todos como vivos hasta el final de la ronda.</p></div></section>
+<section><h2>Pausas y rendimiento: Java, Go y V8</h2><div class="prose"><p>Las máquinas reales combinan todo lo anterior y eligen según la meta.</p><ul><li><b>Java (la JVM, <i>Java Virtual Machine</i>, con su recolector HotSpot).</b> Generacional, con una generación nueva que se copia (la técnica de Cheney, con varios espacios de supervivientes) y una vieja con marcado concurrente. <b>G1</b> divide el montículo en regiones y recolecta primero las más llenas de basura; <b>ZGC</b> y <b>Shenandoah</b> apuntan a pausas muy cortas, con un recolector concurrente que también mueve objetos.</li><li><b>Go.</b> Marcado y barrido <b>concurrente, no generacional ni compactador</b>, con una barrera de escritura híbrida; las pausas son cortas y el costo se paga en hilos del recolector.</li><li><b>V8 (JavaScript).</b> Generacional: la nueva se copia (<i>scavenge</i>) y la vieja se marca de forma incremental y concurrente (Orinoco).</li><li><b>CPython.</b> Conteo de referencias más un recolector de ciclos.</li></ul><p>La elección mide dos cosas que se oponen: el <b>rendimiento</b> (<i>throughput</i>, la fracción del tiempo que se gasta en recolectar) y la <b>latencia</b> (la pausa más larga). Más memoria libre reduce la frecuencia; copiar reduce la fragmentación y cuesta espacio; las barreras aumentan el costo de cada escritura a cambio de pausas más cortas.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Mira un recolector generacional trabajar en Node</h3></div><p>V8 imprime cada recolección con <code>--trace-gc</code>. Necesitas Node.js instalado.</p><p>Crea <code>alloc.js</code>:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">let viva = [];</span>
+<span class="ln">for (let i = 0; i &lt; 3e6; i++) {</span>
+<span class="ln">  const celda = { cab: i, cola: null };   // casi todas mueren jóvenes</span>
+<span class="ln">  if (i % 100 === 0) viva.push(celda);    // una de cada 100 sobrevive</span>
+<span class="ln">}</span>
+<span class="ln">console.log(viva.length);</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>node --trace-gc alloc.js</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>Corre el programa y mira las líneas que empiezan con <code>Scavenge</code> o con <code>Mark-Compact</code>.</span></li><li><span>Cambia <code>i % 100 === 0</code> por <code>i % 2 === 0</code> y vuelve a correr.</span></li></ol><p><b>Qué observar:</b> con una celda viva de cada cien, el recolector hace decenas de <code>Scavenge</code> (en la prueba hecha, 66) de menos de un milisegundo y <b>ningún</b> <code>Mark-Compact</code>: la generación nueva casi no tiene nada que copiar. Si sobrevive la mitad, hay menos <code>Scavenge</code> pero cada uno cuesta decenas de milisegundos, y aparecen <code>Mark-Compact</code> de la generación vieja: la hipótesis generacional deja de cumplirse. Las cifras exactas dependen de la versión y de la máquina.</p></div><div class="caso"><b>Un caso real</b><p>Un operador de fibra hasta el hogar (FTTH, <i>fiber to the home</i>) de la región tenía un servicio de eventos de red con pausas de un segundo cada pocos minutos, justo cuando los paneles de atención dejaban de actualizarse. El recolector de la plataforma, en modo por defecto, recorría una caché de millones de objetos que casi nunca moría. La solución fue medir primero (el registro del recolector mostraba la pausa mayor) y después cambiar a uno concurrente, de pausas cortas, y reducir la caché. El aprendizaje es el del capítulo: <b>el recolector adecuado depende de cuánto sobrevive</b>; con una caché grande, lo generacional no ayuda y lo concurrente sí.</p></div></section>
+<section><h2>Ejercicios</h2><div class="ejercicio" id="c13-ejr-1"><p class="enunciado-t"><b>Ejercicio 13.1</b> <span class="nivel" aria-label="Dificultad 1 de 3">★☆☆</span></p><p>En <code>primos.ceiba</code>, ¿cuántas celdas hay vivas justo antes de la reserva número 31, y por qué?</p></div><details class="pista"><summary>Pista</summary><p>Piensa en quién tiene la lista de <code>rango</code> en ese momento, con mapas de pila precisos.</p></details><details class="solucion"><summary>Solución</summary><p>Ninguna: 0 vivas y 30 de basura. Las 30 celdas de <code>rango</code> terminaron de usarse cuando la recursión de <code>filter</code> volvió, y ninguna raíz las alcanza. La primera celda de <code>filter</code> aún no existe.</p></details><div class="ejercicio" id="c13-ejr-2"><p class="enunciado-t"><b>Ejercicio 13.2</b> <span class="nivel" aria-label="Dificultad 1 de 3">★☆☆</span></p><p>Di si cada situación se libera con conteo de referencias solo: (a) una lista que pierde su única referencia; (b) dos objetos que se apuntan entre sí y nadie más los alcanza; (c) una celda alcanzable que el programa ya no lee.</p></div><details class="pista"><summary>Pista</summary><p>El conteo mira cuántos punteros hay, no desde dónde se alcanza.</p></details><details class="solucion"><summary>Solución</summary><p>(a) Sí: el contador llega a 0 y se propaga. (b) No: cada contador vale 1. (c) No: sigue alcanzable, y ningún recolector la libera; es una fuga lógica.</p></details><div class="ejercicio" id="c13-ejr-3"><p class="enunciado-t"><b>Ejercicio 13.3</b> <span class="nivel" aria-label="Dificultad 2 de 3">★★☆</span></p><p>Un montículo tiene bloques libres de 24, 48 y 24 bytes, separados por bloques vivos. Se pide un bloque de 72 bytes. ¿Se puede reservar? ¿Qué lo resolvería?</p></div><details class="pista"><summary>Pista</summary><p>La suma de los libres es 96. ¿Son contiguos?</p></details><details class="solucion"><summary>Solución</summary><p>No: ningún hueco aislado llega a 72 bytes, aunque la suma sea 96 (fragmentación externa). Compactar (mover los vivos para juntar los huecos), como hace Cheney, lo resolvería; sin mover, habría que pedir más memoria al sistema.</p></details><div class="ejercicio" id="c13-ejr-4"><p class="enunciado-t"><b>Ejercicio 13.4</b> <span class="nivel" aria-label="Dificultad 2 de 3">★★☆</span></p><p>Ejecuta a mano Cheney con raíz <code>a</code>, donde <code>a</code> apunta a <code>b</code> y <code>c</code>, y <code>b</code> apunta a <code>c</code>. Escribe el orden en el destino y cuántas copias se hacen.</p></div><details class="pista"><summary>Pista</summary><p>Copia la raíz primero; después recorre en el orden de <code>scan</code>. Recuerda el puntero de reenvío.</p></details><details class="solucion"><summary>Solución</summary><p>Se copia <code>a</code> (posición 0). <code>scan</code> revisa <code>a</code>: copia <code>b</code> (posición 1) y <code>c</code> (posición 2). <code>scan</code> revisa <code>b</code>: su campo <code>c</code> ya tiene reenvío y se actualiza sin copiar. <code>scan</code> revisa <code>c</code>: nada. Orden: <code>a, b, c</code>; <b>3</b> copias, aunque hay 4 referencias.</p></details><div class="ejercicio" id="c13-ejr-5"><p class="enunciado-t"><b>Ejercicio 13.5</b> <span class="nivel" aria-label="Dificultad 2 de 3">★★☆</span></p><p>Con marcado tricolor, un objeto negro <code>N</code> recibe un puntero a un blanco <code>B</code> y el único otro camino a <code>B</code> se borra. ¿Qué barrera lo evita y cómo?</p></div><details class="pista"><summary>Pista</summary><p>Hay dos barreras posibles: una actúa sobre el objeto al que se apunta, la otra sobre el que se pierde.</p></details><details class="solucion"><summary>Solución</summary><p>La de <b>inserción</b> (Dijkstra) pinta de gris <code>B</code> al guardar el puntero en <code>N</code>, y así se revisará. La de <b>instantánea</b> (Yuasa) pinta de gris el objeto que se pierde al borrar el otro camino: <code>B</code>, que era alcanzable al comenzar el marcado.</p></details><div class="ejercicio" id="c13-ejr-6"><p class="enunciado-t"><b>Ejercicio 13.6</b> <span class="nivel" aria-label="Dificultad 3 de 3">★★★</span></p><p>Demuestra que si el recolector marca recursivamente una lista de <span class="math">n</span> celdas, la profundidad de la recursión es <span class="math">n</span>, y propón cómo evitar el desbordamiento.</p></div><details class="pista"><summary>Pista</summary><p>Cada celda marca la siguiente antes de volver. Piensa en una pila propia en el montículo.</p></details><details class="solucion"><summary>Solución</summary><p>La celda <span class="math">i</span> llama a <code>marcar</code> sobre su cola antes de terminar, así que hay <span class="math">n</span> llamadas activas a la vez: profundidad <span class="math">n</span>. Se evita con una <b>pila de marcado explícita</b> (un arreglo de grises, de tamaño acotado, con rebosamiento a un segundo recorrido) o con la inversión de punteros de Schorr y Waite, que usa los propios campos como pila.</p></details></section>
+<section><h2>La idea clave</h2><div class="prose"><p>Lo que no se alcanza desde las raíces es basura: toda recolección es un recorrido de grafo. El conteo de referencias libera al instante pero falla en los ciclos; marcar y barrer cuesta lo del montículo y fragmenta; Cheney copia solo lo vivo y compacta, a costa de media memoria; la hipótesis generacional hace barato recolectar lo joven, y las barreras de escritura y el marcado tricolor permiten recolectar mientras el programa corre.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>¿Qué es una raíz?</summary><p>Un lugar fuera del montículo donde puede haber un puntero: registros, pila y globales.</p></details><details><summary>¿Por qué el conteo de referencias no libera un ciclo?</summary><p>Porque cada objeto del ciclo tiene al menos una referencia, la del otro, aunque nada más los alcance.</p></details><details><summary>¿Qué hacen <code>scan</code> y <code>libre</code> en Cheney?</summary><p><code>libre</code> marca dónde se copia la siguiente celda y <code>scan</code> la próxima copiada cuyos campos faltan por revisar; el algoritmo termina cuando se alcanzan.</p></details><details><summary>¿Para qué sirve una barrera de escritura?</summary><p>Para anotar los punteros que van de lo viejo a lo nuevo (o de lo negro a lo blanco), de modo que el recolector no pierda objetos vivos.</p></details><details><summary>¿Por qué un recolector generacional puede empeorar con una caché grande?</summary><p>Porque la hipótesis generacional no se cumple: lo que sobrevive es mucho, y se copia una y otra vez.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Cómo logran ZGC y Shenandoah mover objetos mientras el programa corre?<small>Pista: busca «load barrier» y «colored pointers».</small></li><li>¿Qué es el conteo de referencias diferido y cómo reduce el costo de las actualizaciones?<small>Pista: busca «deferred reference counting».</small></li><li>¿Cómo gestiona Rust la memoria sin recolector y qué cambia en el compilador?<small>Pista: mira el temario del curso de Rust y busca «ownership and borrowing».</small></li><li>¿Cómo combina un recolector <i>mostly-copying</i> una pila conservadora con un montículo preciso, y qué objetos no puede mover?<small>Pista: busca «mostly-copying garbage collection» (Bartlett, 1988).</small></li><li>¿Cómo se coordinan los hilos de un programa paralelo con un recolector que los detiene a todos?<small>Pista: busca «safepoint».</small></li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://gchandbook.org/" target="_blank" rel="noopener">The Garbage Collection Handbook <small>el libro de referencia sobre recolectores, en inglés</small></a><a class="vid" href="https://go.dev/blog/ismmkeynote" target="_blank" rel="noopener">Getting to Go: la evolución del recolector de Go <small>cómo y por qué Go eligió un recolector concurrente, en inglés</small></a><a class="vid" href="https://v8.dev/blog/trash-talk" target="_blank" rel="noopener">Trash talk: el recolector Orinoco de V8 <small>generacional, incremental y concurrente en JavaScript, en inglés</small></a><a class="vid" href="https://docs.oracle.com/en/java/javase/21/gctuning/" target="_blank" rel="noopener">Ajuste de la recolección de basura en la JVM <small>guía oficial de G1, ZGC y los demás, en inglés</small></a><a class="vid" href="https://docs.python.org/3/library/gc.html" target="_blank" rel="noopener">Recolección de ciclos en Python <small>el módulo <code>gc</code>, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="13-lab-1"]');
+  const q=s=>raiz.querySelector(s);
+  /* Módulo WebAssembly de primos.ceiba con el recolector de marcar y barrer (cap. 13), con llamadas env.ev para el laboratorio */
+  const WASM='AGFzbQEAAAABIQdgAn5+AX5gA39/fwBgAX4AYAF/AGAAAGABfwF/YAABfgIKAQNlbnYCZXYAAQMPDgIDAgQEBQUAAAAAAAAGBAQBcAAFBQMBAAEGJwd/AUGACAt/AUGADgt/AUEAC38BQcAAC38BQQALfwFBAAt/AUEACwdSCAdtZW1vcmlhAgAFbGlicmUDAAZsaW1pdGUDAQZsaWJyZXMDAgZzb21icmEDAw1yZWNvbGVjY2lvbmVzAwQFZ2NfZW4DBglwcmluY2lwYWwADgkLAQBBAAsFCgsMDQ4KoQgOEAAjAyAANwMAIwNBCGokAwsMACMDIABBA3RrJAMLhAEDAX8BfgJ/IACnIQEgAUEBcSABQYgISSABIwBPcnIEQA8LIAFBCGspAwAhAiACQgiIQgODQgBSBEAPCyABQQhrIAJCgASENwMAQQMgAUEIa0EAEAAgAkIKiKchBEEAIQMCQANAIAMgBE8NASABIANBA3RqKQMAEAMgA0EBaiEDDAALCwu6AQMBfwF+A39BACQCQYAIIQACQANAIAAjAE8NASAAKQMAIQEgAUIKiKdBAWpBA3QhAiABQgiIQgODQgJRBEAgACABQv95gzcDAEEAIQNBBSAAQQEQAAUgAwRAIAMgAykDACACQQN2rUIKhnw3AwAFIAAgAkEDdkEBa61CCoZCgAaENwMAIABCADcDCCAEBEAgBCAArTcDCAUgACQCCyAAIQQgACEDC0EFIABBABAACyAAIAJqIQAMAAsLC0cBAX8jBEEBaiQEQQJBAEEAEABBwAAhAAJAA0AgACMDTw0BQQQgAEEAEAAgACkDABADIABBCGohAAwACwsQBEEGQQBBABAAC5YBAQR/IwIhAQJAA0AgAUUNASABKQMAQgqIp0EBakEDdCEDIAEpAwinIQQgAyAARgRAIAIEQCACIAStNwMIBSAEJAILIAEPCyADIABBEGpPBEAgASABKQMAIABBA3atQgqGfTcDACABIAMgAGtqDwsgASECIAQhAQwACwsjACAAaiMBTQRAIwAhASABIABqJAAgAQ8LQQALMwEBfyMFQQFqJAUjBSMGRgRAEAULIAAQBiEBIAFFBEAQBSAAEAYhASABRQRAAAsLIAEPCzsBAX8gABABIAEQAUEYEAchAkECEAIgAkKAEDcDACACIAA3AwggAiABNwMQQQEgAkEAEAAgAkEIaq0PCyoBAX4gAKcpAwhCAYchAiACQgFRBEAgACABIACnKQMAQgGHpxEAAA8LAAtaAQZ+A0AgAUIBUa1CAYZCAXwhAiACQgFSBEBCAQ8LIAGnKQMAIQMgAacpAwghBCAAIAMQCSEFIAVCAVIEQCAAIAQQCiEGIAMgBhAIIQcgBw8LIAQhAQwACwALOgEEfiAAIAFVrUIBhkIBfCECIAJCAVIEQEIBDwsgAEIDfEIBfSEDIAMgARALIQQgACAEEAghBSAFDwsoAQJ+IAFCBVmtQgGGQgF8IQIgAkIBUgRAIAFCBRANIQMgAw8LQgEPC2kBBH4DQCABQgGHIAFCAX1+QgF8IQIgAiAAVa1CAYZCAXwhAyADQgFSBEBCAw8LIABCAYcgAUIBh4FCAYZCAXwhBCAEQgFRrUIBhkIBfCEFIAVCAVIEQEIBDwsgAUIDfEIBfSEBDAALAAsbAQN+QhghAEIDQj0QCyEBIAAgARAKIQIgAg8LCx4BAEEQCxj3CAAAAAAAAAUAAAAAAAAAAwAAAAAAAAA=';
+  const bytes=Uint8Array.from(atob(WASM),c=>c.charCodeAt(0));
+  const modulo=new WebAssembly.Module(bytes);
+  const BASE=1024,CELDA=24;
+  function foto(inst){
+    const dv=new DataView(inst.exports.memoria.buffer);
+    const libre=inst.exports.libre.value,sombra=inst.exports.sombra.value;
+    const bloques=[];
+    for(let a=BASE;a<libre;){
+      const h=dv.getBigInt64(a,true),n=Number(h>>10n),campos=[];
+      for(let i=0;i<n;i++)campos.push(Number(dv.getBigInt64(a+8+8*i,true)));
+      bloques.push({a,n,color:Number((h>>8n)&3n),campos});
+      a+=8*(n+1);
+    }
+    const pila=[];for(let a=64;a<sombra;a+=8)pila.push(Number(dv.getBigInt64(a,true)));
+    return {libre,libres:inst.exports.libres.value,bloques,pila};
+  }
+  function correr(celdas,gcEn){
+    const evs=[{k:0,a:0,b:0,f:{libre:BASE,libres:0,bloques:[],pila:[]}}];
+    let inst=null,fallo=null;
+    inst=new WebAssembly.Instance(modulo,{env:{ev:(k,a,b)=>{evs.push({k,a,b,f:foto(inst)});}}});
+    inst.exports.limite.value=BASE+celdas*CELDA;
+    inst.exports.gc_en.value=gcEn;
+    try{inst.exports.principal();}catch(e){fallo=e;}
+    return {evs,fallo,recolecciones:inst.exports.recolecciones.value};
+  }
+  const NS='http://www.w3.org/2000/svg';
+  const el=(n,a,t)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!==undefined)e.textContent=t;return e;};
+  const celda=p=>(p-BASE)/CELDA;                 /* dirección de cabecera -> número de celda */
+  const celdaPtr=v=>celda(v-8);                 /* puntero (apunta al primer campo) -> número de celda */
+  const valor=v=>(v%2===1)?String(Math.floor(v/2)):'→c'+celdaPtr(v);
+  const valorCola=v=>v===1?'[]':'→c'+celdaPtr(v);
+  let T=null,paso=0;
+  function recolectarDatos(){
+    const celdas=Number(q('#l131-n').value),g=Number(q('#l131-g').value);
+    T=correr(celdas,g);T.celdas=celdas;
+    const r=q('#l131-r');r.max=T.evs.length-1;
+    paso=0;pintar();
+  }
+  function estadoCeldas(f,celdas){
+    const s=[];for(let i=0;i<celdas;i++)s.push({e:'sin'});
+    for(const b of f.bloques){
+      const i0=celda(b.a),cuantas=Math.ceil((b.n+1)*8/CELDA);
+      for(let j=0;j<cuantas&&i0+j<celdas;j++){
+        s[i0+j]=b.color===3?{e:'lib',primera:j===0,cuantas,b}:{e:b.color===2?'neg':'asig',b};
+      }
+    }
+    return s;
+  }
+  function pintar(){
+    const ev=T.evs[paso],f=ev.f,celdas=T.celdas;
+    q('#l131-r').value=paso;
+    q('#l131-nv').textContent=celdas;q('#l131-gv').textContent=Number(q('#l131-g').value)||'solo si se llena';
+    const col=10,W=col*72+8,H=Math.ceil(celdas/col)*64+8;
+    const svg=el('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':'Montículo de '+celdas+' celdas de 24 bytes en el evento '+paso+' de '+(T.evs.length-1)});
+    const st=estadoCeldas(f,celdas);
+    const ahora=(ev.k===1||ev.k===3||ev.k===5)?celda(ev.a):-1;
+    for(let i=0;i<celdas;i++){
+      const x=8+(i%col)*72,y=6+Math.floor(i/col)*64,c=st[i];
+      let cls='l131-c '+c.e;if(i===ahora)cls+=' ahora';
+      svg.appendChild(el('rect',{x,y,width:66,height:56,rx:6,class:cls}));
+      svg.appendChild(el('text',{x:x+5,y:y+13,class:'l131-t m'},'c'+i));
+      if(c.e==='asig'||c.e==='neg'){
+        svg.appendChild(el('text',{x:x+5,y:y+31,class:'l131-t n'},'cab '+valor(c.b.campos[0])));
+        svg.appendChild(el('text',{x:x+5,y:y+47,class:'l131-t'},'cola '+valorCola(c.b.campos[1])));
+      }else if(c.e==='lib'){
+        svg.appendChild(el('text',{x:x+5,y:y+31,class:'l131-t m'},'libre'));
+        if(c.primera&&c.cuantas>1)svg.appendChild(el('text',{x:x+5,y:y+47,class:'l131-t n'},'×'+c.cuantas+' celdas'));
+      }
+    }
+    const v=q('#l131-v');v.innerHTML='';v.appendChild(svg);
+    /* pila de sombra */
+    const p=q('#l131-p');p.innerHTML='';
+    if(!f.pila.length){const s=document.createElement('i');s.textContent='vacía';s.style.color='var(--muted)';p.appendChild(s);}
+    f.pila.forEach((x,i)=>{const s=document.createElement('span');s.textContent=(x%2===1)?'entero '+Math.floor(x/2)+(x===1?' / []':''):'puntero →c'+celdaPtr(x);if(ev.k===4&&(ev.a-64)/8===i)s.className='ahora';p.appendChild(s);});
+    /* conteos */
+    const hasta=T.evs.slice(0,paso+1);
+    const asign=hasta.filter(e=>e.k===1).length,marc=hasta.filter(e=>e.k===3).length;
+    const ini=hasta.map(e=>e.k).lastIndexOf(2);
+    const enGC=ini>=0&&!hasta.slice(ini).some(e=>e.k===6);
+    let m='';
+    switch(ev.k){
+      case 0:m='El montículo empieza vacío: '+celdas+' celdas de 24 bytes desde la dirección '+BASE+'. El programa va a pedir <b>40</b> celdas en total.';break;
+      case 1:{const b=f.bloques.find(x=>x.a===ev.a);m='Asignación <b>'+asign+'</b>: la celda <b>c'+celda(ev.a)+'</b> recibe cabeza '+valor(b.campos[0])+' y cola '+valorCola(b.campos[1])+'.'+(asign<=30?' (Es de <code>rango</code>.)':' (Es de <code>filter</code>: un elemento del resultado.)');break;}
+      case 2:m='<b>Empieza la recolección</b> n.º '+T.evs.slice(0,paso+1).filter(e=>e.k===2).length+': el montículo está lleno (o el laboratorio la pidió). Primero se marca lo alcanzable desde las raíces de la pila de sombra.';break;
+      case 4:{const i=(ev.a-64)/8,x=f.pila[i];m='Se examina la raíz <b>'+i+'</b>: '+((x%2===1)?'es un entero (bit bajo en 1): no apunta a nada.':'es un puntero a la celda <b>c'+celdaPtr(x)+'</b>: se marca esa celda y todo lo que alcanza.');break;}
+      case 3:{const b=f.bloques.find(x=>x.a===ev.a);m='Se marca <b>c'+celda(ev.a)+'</b> (color negro). Sus campos son cabeza '+valor(b.campos[0])+' y cola '+valorCola(b.campos[1])+(b.campos[1]===1?': la lista termina.':': se sigue la cola.');break;}
+      case 5:m=ev.b===1?'Barrido: <b>c'+celda(ev.a)+'</b> está marcada, sobrevive y vuelve a blanco para la próxima recolección.':'Barrido: <b>c'+celda(ev.a)+'</b> no está marcada: es basura. Se une al bloque libre vecino (si lo hay) y se enlaza en la lista de libres.';break;
+      case 6:{const libres=f.bloques.filter(b=>b.color===3);const lista=[];for(let a=f.libres;a;){const b=f.bloques.find(x=>x.a===a);if(!b)break;lista.push('c'+celda(a)+' (×'+Math.ceil((b.n+1)*8/CELDA)+')');a=b.campos[0];}
+        m='<b>Fin de la recolección</b>: marcó <b>'+marc+'</b> celdas y la lista de libres quedó '+(lista.length?lista.join(' → '):'vacía')+'. Las asignaciones que siguen salen de ese bloque.';break;}
+    }
+    if(paso===T.evs.length-1&&T.fallo)m+=' <span class="warn">El programa se detuvo: memoria agotada. Lo que está vivo no cabe en '+celdas+' celdas (en un sistema real, aquí se pediría más memoria al sistema con <code>memory.grow</code>).</span>';
+    else if(paso===T.evs.length-1)m+=' <b>Fin del programa</b>: '+asign+' celdas asignadas, '+T.recolecciones+' recolección'+(T.recolecciones===1?'':'es')+'. El resultado, <code>[2, 3, 5, 7, 11, 13, 17, 19, 23, 29]</code>, sigue en el montículo.';
+    q('#l131-out span').innerHTML=m+'<br><span style="color:var(--muted)">asignaciones '+asign+' · marcadas '+marc+(enGC?' · recolectando':'')+'</span>';
+  }
+  const ir=n=>{if(!T)return;paso=Math.max(0,Math.min(T.evs.length-1,n));pintar();};
+  q('#l131-r').addEventListener('input',e=>ir(Number(e.target.value)));
+  q('#l131-ini').addEventListener('click',()=>ir(0));
+  q('#l131-ant').addEventListener('click',()=>ir(paso-1));
+  q('#l131-sig').addEventListener('click',()=>ir(paso+1));
+  q('#l131-fin').addEventListener('click',()=>ir(T.evs.length-1));
+  q('#l131-gc').addEventListener('click',()=>{const i=T.evs.findIndex(e=>e.k===2);ir(i>=0?i:T.evs.length-1);});
+  q('#l131-n').addEventListener('input',recolectarDatos);
+  q('#l131-g').addEventListener('input',recolectarDatos);
+  recolectarDatos();
+  const i0=T.evs.findIndex(e=>e.k===2);ir(i0>=0?i0:0);
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="13-lab-2"]');
+  const q=s=>raiz.querySelector(s);
+  /* Un espacio es una lista de objetos {a, tag, campos:[{i:n}|{nil:1}|{p:a}], fwd}; a es la dirección de la cabecera, en palabras */
+  const cons=(a,h,t)=>({a,tag:0,campos:[{i:h},t]});
+  const nil={nil:1};
+  const tam=o=>1+o.campos.length;
+  function escenario(id){
+    const objs=[];let roots=[];let nombre=[];
+    if(id==='primos'){
+      const cab=[30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,29,23,19,17,13,11,7,5,3,2];
+      cab.forEach((h,i)=>objs.push(cons(3*i,h,(i===0||i===30)?nil:{p:3*(i-1)})));
+      roots=[{p:3*39}];nombre=['resultado'];
+    }else if(id==='ciclo'){
+      objs.push({a:0,tag:250,campos:[{p:2}]});
+      objs.push({a:2,tag:0,campos:[{p:5},{p:8}]});
+      objs.push(cons(5,2,nil));
+      objs.push({a:8,tag:247,campos:[{i:3},{i:1},{p:0}]});
+      objs.push(cons(13,7,nil));
+      objs.push(cons(16,9,{p:13}));
+      objs.push(cons(20,4,{p:16}));
+      roots=[{p:0},{p:5}];nombre=['r (la ref)','xs (comparte)'];
+    }else{
+      for(let i=0;i<12;i++){
+        const vivo=i%2===1;
+        const prev=i>=3?{p:3*(i-2)}:nil;
+        objs.push(cons(3*i,i+1,vivo?prev:nil));
+      }
+      roots=[{p:3*11}];nombre=['resultado'];
+    }
+    const usado=objs.reduce((s,o)=>s+tam(o),0);
+    return {objs,roots,nombre,usado};
+  }
+  const clon=x=>JSON.parse(JSON.stringify(x));
+  function simular(esc){
+    const from=clon(esc.objs),to=[];
+    const mapaF=new Map(from.map(o=>[o.a,o]));
+    const roots=clon(esc.roots);
+    let free=0,scan=0;
+    const pasos=[];
+    const foto=(msg,hlF,hlT)=>pasos.push({from:clon(from),to:clon(to),roots:clon(roots),scan,free,msg,hlF,hlT});
+    foto('Dos semiespacios. El de origen tiene <b>'+esc.usado+'</b> palabras ocupadas ('+from.length+' objetos) y el de destino está vacío: <code>scan</code> y <code>libre</code> valen 0. Las <b>raíces</b> son el único punto de partida.',null,null);
+    let copiados=0,palabras=0;
+    function reenviar(p,quien){
+      const o=mapaF.get(p.p);
+      if(o.fwd!==undefined&&o.fwd!==null){return {p:o.fwd,nuevo:false,o};}
+      const n={a:free,tag:o.tag,campos:clon(o.campos),fwd:null};
+      to.push(n);o.fwd=free;free+=tam(o);copiados++;palabras+=tam(o);
+      return {p:n.a,nuevo:true,o};
+    }
+    roots.forEach((r,i)=>{
+      const ant=r.p;
+      const res=reenviar(r,'raíz');
+      r.p=res.p;r.d=true;
+      if(res.nuevo)foto('Raíz <b>'+esc.nombre[i]+'</b>: apuntaba a @'+ant+' del origen, que aún no se copió. Se copia a @'+res.p+' del destino, se deja un <b>puntero de reenvío</b> en la cabecera vieja (↦ @'+res.p+') y la raíz pasa a apuntar a @'+res.p+'. <code>libre</code> avanza a '+free+'.',ant,res.p);
+      else foto('Raíz <b>'+esc.nombre[i]+'</b>: apuntaba a @'+ant+', que <b>ya estaba copiado</b> (su cabecera dice ↦ @'+res.p+'). No se copia otra vez: solo se actualiza la raíz. Así se conserva la compartición.',ant,res.p);
+    });
+    while(scan<free){
+      const o=to.find(x=>x.a===scan);
+      const ptrs=o.campos.map((c,i)=>c.p!==undefined?i:-1).filter(i=>i>=0);
+      if(!ptrs.length){foto('<code>scan</code> está en @'+scan+': el objeto no tiene punteros, no hay nada que actualizar. <code>scan</code> avanza '+tam(o)+' palabras.',null,scan);}
+      for(const i of ptrs){
+        const c=o.campos[i];const ant=c.p;
+        /* el puntero del campo apunta al origen */
+        const res=reenviar(c,'campo');
+        c.p=res.p;
+        if(res.nuevo)foto('<code>scan</code> en @'+scan+', campo '+i+' (→@'+ant+'): ese objeto aún está en el origen. Se copia a @'+res.p+' (el final de lo copiado), se deja el reenvío y el campo pasa a apuntar a @'+res.p+'.',ant,scan);
+        else foto('<code>scan</code> en @'+scan+', campo '+i+' (→@'+ant+'): ese objeto <b>ya se copió</b> (↦ @'+res.p+'): solo se actualiza el campo. Aquí un ciclo termina en lugar de repetirse para siempre.',ant,scan);
+      }
+      scan+=tam(o);
+    }
+    const basura=esc.usado-palabras;
+    foto('<b>scan alcanzó a libre: terminó.</b> Se copiaron <b>'+copiados+'</b> objetos ('+palabras+' palabras, todos los alcanzables) y el trabajo fue proporcional a eso; las otras <b>'+basura+'</b> palabras del origen son basura, y no se visitaron. Los dos espacios intercambian papeles y el que fue origen queda libre entero. El destino quedó <b>compacto</b>: no hay huecos.',null,null);
+    pasos[pasos.length-1].fin=true;
+    return pasos;
+  }
+  const NS='http://www.w3.org/2000/svg';
+  const el=(n,a,t)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!==undefined)e.textContent=t;return e;};
+  const ALTO=46;
+  const campoTxt=c=>c.nil?'[]':c.i!==undefined?String(c.i):'→@'+c.p;
+  function espacio(svg,objs,y0,W,titulo,hl,esFrom,paso){
+    svg.appendChild(el('text',{x:6,y:y0+10,class:'l132-t m'},titulo));
+    let x=6,y=y0+20;const alto=ALTO;
+    const marcas=[];
+    objs.forEach(o=>{
+      const campos=o.fwd!==undefined&&o.fwd!==null?['↦ @'+o.fwd]:o.campos.map(campoTxt);
+      const ancho=Math.max(66,14+Math.max(('@'+o.a+(o.tag===0?'':' tag '+o.tag)).length*6.6,campos.join(' | ').length*6.6));
+      if(x+ancho>W-4){x=6;y+=alto+8;}
+      let cls='l132-o';
+      if(esFrom&&o.fwd!==undefined&&o.fwd!==null)cls+=' fwd';
+      else if(esFrom&&paso.fin)cls+=' bas';
+      else if(!esFrom)cls+=' nuevo';
+      if(hl===o.a)cls+=' ahora';
+      svg.appendChild(el('rect',{x,y,width:ancho,height:alto,rx:6,class:cls}));
+      svg.appendChild(el('text',{x:x+5,y:y+13,class:'l132-t m'},'@'+o.a+(o.tag===0?'':' tag '+o.tag)));
+      const t=el('text',{x:x+5,y:y+31,class:'l132-t'});
+      if(o.fwd!==undefined&&o.fwd!==null){t.setAttribute('class','l132-t w');t.textContent='↦ @'+o.fwd;}
+      else{o.campos.forEach((c,i)=>{const s=el('tspan',{class:c.p!==undefined?'l132-t p':'l132-t'},campoTxt(c));t.appendChild(s);if(i<o.campos.length-1)t.appendChild(el('tspan',{class:'l132-t m'},' | '));});}
+      svg.appendChild(t);
+      marcas.push({o,x,y,ancho});
+      x+=ancho+6;
+    });
+    return {fin:y+alto+14,marcas,xlibre:x,ylibre:y};
+  }
+  let P=[],idx=0;
+  function pintar(){
+    const s=P[idx];
+    q('#l132-r').value=idx;
+    const W=720;
+    const svg=el('svg',{viewBox:'0 0 '+W+' 10',role:'img','aria-label':'Los dos semiespacios de la copia de Cheney en el paso '+idx+' de '+(P.length-1)});
+    const a=espacio(svg,s.from,0,W,'ORIGEN (from): lo que había',s.hlF,true,s);
+    const b=espacio(svg,s.to,a.fin+6,W,'DESTINO (to): lo copiado, sin huecos',s.hlT,false,s);
+    /* marcas scan y libre */
+    const ms=b.marcas.find(m=>m.o.a===s.scan);
+    if(ms&&!s.fin)svg.appendChild(el('text',{x:ms.x+3,y:ms.y+ALTO+9,class:'l132-mk'},'▲ scan'));
+    svg.appendChild(el('text',{x:Math.min(W-80,b.xlibre),y:b.ylibre+ALTO+9,class:'l132-mk'},'▲ libre '+s.free));
+    const H=b.fin+22;svg.setAttribute('viewBox','0 0 '+W+' '+H);
+    const v=q('#l132-v');v.innerHTML='';v.appendChild(svg);
+    const ra=q('#l132-ra');ra.innerHTML='';
+    s.roots.forEach((r,i)=>{const e=document.createElement('span');e.textContent=ESC.nombre[i]+' → @'+r.p+(r.d?' (destino)':' (origen)');ra.appendChild(e);});
+    q('#l132-out span').innerHTML=s.msg;
+  }
+  let ESC=null;
+  function cargar(){
+    ESC=escenario(q('#l132-s').value);P=simular(ESC);idx=0;
+    q('#l132-r').max=P.length-1;pintar();
+  }
+  const ir=n=>{idx=Math.max(0,Math.min(P.length-1,n));pintar();};
+  q('#l132-s').addEventListener('change',cargar);
+  q('#l132-r').addEventListener('input',e=>ir(Number(e.target.value)));
+  q('#l132-ini').addEventListener('click',()=>ir(0));
+  q('#l132-ant').addEventListener('click',()=>ir(idx-1));
+  q('#l132-sig').addEventListener('click',()=>ir(idx+1));
+  q('#l132-fin').addEventListener('click',()=>ir(P.length-1));
+  cargar();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="13-lab-3"]');
+  const q=s=>raiz.querySelector(s);
+  const T=20;                         /* segundos simulados */
+  const A=0.3,COPIA=1,MARCA=1.5,BARRE=0.1,VIVOS=24;
+  function simular(r,N,sv,H){
+    /* generacional: una recolección menor cada N/r segundos; los supervivientes se promueven a la generación vieja */
+    const gen=[],ng=[];
+    const dt=N/r,viejaCap=Math.max(1,H-N);
+    let t=dt,vieja=VIVOS,promovido=0;
+    let guard=0;
+    while(t<=T&&guard++<200000){
+      const copiado=N*sv/100;
+      let pausa=A+copiado*COPIA;
+      vieja+=copiado;
+      if(vieja>viejaCap){
+        /* recolección mayor: marca lo vivo de la vieja y barre la vieja entera */
+        const p=A+VIVOS*MARCA+viejaCap*BARRE;
+        gen.push({t,p,mayor:true});
+        vieja=VIVOS;
+        t+=p/1000;
+        if(vieja+copiado>viejaCap){return {gen,ng:[],falla:true};}
+      }
+      gen.push({t,p:pausa,mayor:false});
+      t+=dt+pausa/1000;
+    }
+    /* un solo espacio: marcar y barrer todo el montículo cuando se llena */
+    if(H-VIVOS<=0)return {gen,ng,falla:true};
+    const dn=(H-VIVOS)/r;let tn=dn;guard=0;
+    while(tn<=T&&guard++<200000){
+      const p=A+VIVOS*MARCA+H*BARRE;
+      ng.push({t:tn,p,mayor:true});
+      tn+=dn+p/1000;
+    }
+    return {gen,ng,falla:false};
+  }
+  const NS='http://www.w3.org/2000/svg';
+  const el=(n,a,t)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!==undefined)e.textContent=t;return e;};
+  const f1=x=>(Math.round(x*10)/10).toString().replace('.',',');
+  function resumen(ev){
+    const n=ev.length,max=ev.reduce((m,e)=>Math.max(m,e.p),0),tot=ev.reduce((s,e)=>s+e.p,0);
+    const o=ev.map(e=>e.p).sort((a,b)=>a-b);return {n,max,tot,med:o.length?o[Math.floor(o.length/2)]:0,pct:tot/(T*1000)*100};
+  }
+  function dibujar(svg,ev,y0,alto,escalaMax,color,titulo,mayorColor){
+    svg.appendChild(el('text',{x:6,y:y0+11,class:'l133-t'},titulo));
+    const base=y0+alto,W=700,x0=40,xw=W-x0-10;
+    svg.appendChild(el('line',{x1:x0,y1:base,x2:x0+xw,y2:base,stroke:'var(--muted)','stroke-width':1.2}));
+    /* línea de 20 ms */
+    const y20=base-Math.min(alto-14,20/escalaMax*(alto-14));
+    svg.appendChild(el('line',{x1:x0,y1:y20,x2:x0+xw,y2:y20,stroke:'var(--warm)','stroke-width':1,'stroke-dasharray':'4 4'}));
+    svg.appendChild(el('text',{x:x0+xw,y:y20-3,class:'l133-t','text-anchor':'end',style:'fill:var(--warm)'},'20 ms'));
+    /* si hay demasiadas pausas, se agrupan por columna de píxel y se dibuja la mayor */
+    const cols=new Map();
+    ev.forEach(e=>{const x=Math.round(x0+e.t/T*xw);const c=cols.get(x);if(!c||e.p>c.p)cols.set(x,e);});
+    cols.forEach((e,x)=>{
+      const h=Math.max(2,e.p/escalaMax*(alto-14));
+      svg.appendChild(el('line',{x1:x,y1:base,x2:x,y2:base-h,class:'l133-b',stroke:e.mayor?mayorColor:color}));
+    });
+    [0,5,10,15,20].forEach(s=>{const x=x0+s/T*xw;svg.appendChild(el('text',{x,y:base+12,class:'l133-t','text-anchor':'middle'},s+' s'));});
+  }
+  function pintar(){
+    const r=Number(q('#l133-r').value),N=Number(q('#l133-n').value),sv=Number(q('#l133-s').value),H=Number(q('#l133-h').value);
+    q('#l133-rv').textContent=r+' MB/s';q('#l133-nv').textContent=N+' MB';q('#l133-sv').textContent=sv+' %';q('#l133-hv').textContent=H+' MB';
+    const out=q('#l133-out span');
+    if(N>=H-VIVOS){out.innerHTML='<span class="warn">La generación joven ('+N+' MB) más los '+VIVOS+' MB de datos vivos no caben en el montículo de '+H+' MB: sube el montículo o baja la generación joven.</span>';q('#l133-v').innerHTML='';q('#l133-t').innerHTML='';return;}
+    const S=simular(r,N,sv,H);
+    if(S.falla){out.innerHTML='<span class="warn">La generación vieja se llena de supervivientes más rápido de lo que una recolección mayor la libera: el programa se queda sin memoria. Baja los supervivientes, sube el montículo o baja la tasa.</span>';}
+    const g=resumen(S.gen),n=resumen(S.ng);
+    const mx=Math.max(g.max,n.max,25);
+    const svg=el('svg',{viewBox:'0 0 710 330',role:'img','aria-label':'Dos líneas de tiempo de 20 segundos: las pausas del recolector generacional y las del recolector de un solo espacio. El generacional tiene '+g.n+' pausas y la mayor dura '+f1(g.max)+' milisegundos; el de un solo espacio tiene '+n.n+' pausas y la mayor dura '+f1(n.max)+' milisegundos.'});
+    dibujar(svg,S.gen,4,140,mx,'var(--good)','GENERACIONAL: muchas pausas cortas (verde) y alguna mayor (naranja)','var(--warm)');
+    dibujar(svg,S.ng,172,140,mx,'var(--warm)','UN SOLO ESPACIO (marcar y barrer todo el montículo): pausas largas y raras','var(--warm)');
+    const v=q('#l133-v');v.innerHTML='';v.appendChild(svg);
+    q('#l133-t').innerHTML='<table><tr><th></th><th>pausas</th><th>típica (mediana)</th><th>la mayor</th><th>tiempo en recolección</th></tr>'+
+      '<tr><td>Generacional</td><td>'+g.n+'</td><td>'+f1(g.med)+' ms</td><td>'+f1(g.max)+' ms</td><td>'+f1(g.pct)+' %</td></tr>'+
+      '<tr><td>Un solo espacio</td><td>'+n.n+'</td><td>'+f1(n.med)+' ms</td><td>'+f1(n.max)+' ms</td><td>'+f1(n.pct)+' %</td></tr></table>';
+    const mayores=S.gen.filter(e=>e.mayor).length;
+    let m='Con la generación joven de <b>'+N+' MB</b> y una tasa de <b>'+r+' MB/s</b> hay una recolección menor cada <b>'+f1(N/r*1000)+' ms</b>, de unos <b>'+f1(A+N*sv/100*COPIA)+' ms</b> (copia solo el '+sv+' % que sobrevive); '+(mayores?'hubo <b>'+mayores+'</b> '+(mayores===1?'recolección':'recolecciones')+' mayor'+(mayores===1?'':'es')+' de <b>'+f1(A+VIVOS*MARCA+(H-N)*BARRE)+' ms</b>. ':'no hubo ninguna recolección mayor en los 20 s. ');
+    if(!S.falla){m+='La pausa típica pasa de '+f1(n.med)+' ms a '+f1(g.med)+' ms; la mayor ('+f1(g.max)+' ms frente a '+f1(n.max)+' ms) '+(mayores?'es una recolección mayor, que marca todo lo vivo de la vieja':'es una recolección menor: no hubo ninguna mayor')+'; y el tiempo total en recolección '+(g.pct<=n.pct?'baja':'sube')+' del '+f1(n.pct)+' % al '+f1(g.pct)+' %.';}
+    out.innerHTML=m;
+  }
+  const CARGAS=[['Un servidor típico (3 % sobrevive)',100,8,3],['primos.ceiba (25 % sobrevive)',100,8,25],['Una caché que retiene (40 %)',100,8,40],['Asignación frenética',400,4,10]];
+  CARGAS.forEach(c=>{const b=document.createElement('button');b.type='button';b.textContent=c[0];b.addEventListener('click',()=>{q('#l133-r').value=c[1];q('#l133-n').value=c[2];q('#l133-s').value=c[3];pintar();});q('#l133-ch').appendChild(b);});
+  ['#l133-r','#l133-n','#l133-s','#l133-h'].forEach(id=>q(id).addEventListener('input',pintar));
+  pintar();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1862 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Análisis LR · Compiladores · Compiladores</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se traduce un lenguaje a código que ejecuta la máquina: análisis léxico y sintáctico LL y LR, análisis semántico, representación intermedia y SSA, optimizaciones, asignación de registros, WebAssembly, recolección de basura, JIT y LLVM, compilando Ceiba, el lenguaje diseñado en Lenguajes de programación.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="analisis-sintactico-ascendente">
+<header class="topbar"><a class="brand" href="index.html"><b>Compiladores</b></a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 04 DE 14</span><h1>Análisis sintáctico ascendente: LR, SLR y LALR</h1><p class="lede">El análisis descendente adivina qué regla usar antes de ver sus hojas; el ascendente espera a haberlas visto todas. Este capítulo arma el árbol desde las hojas con una pila y una tabla, construye el autómata de ítems LR(0), lo refina en SLR, LR(1) y LALR, demuestra por qué LALR puede inventar conflictos reducir-reducir pero nunca desplazar-reducir, y enseña a leer un conflicto de bison como un diagnóstico y no como un castigo.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>Desplazar y reducir: construir el árbol desde las hojas</h2><div class="analogia"><b>Imagínalo así</b><p>Tienes un mazo de cartas y quieres formar tríos. Pones cartas sobre la mesa, de a una, en el orden en que salen. Cada vez que las últimas cartas forman un trío, las recoges y pones en su lugar una sola carta «trío». Nunca decides de antemano qué trío formarás: esperas a ver las tres cartas. El analizador ascendente hace lo mismo con los tokens: los apila hasta que los de arriba forman el lado derecho de una regla, y entonces los reemplaza por su lado izquierdo.</p></div><div class="prose"><p>El <a href="03-analisis-sintactico-descendente.html">capítulo anterior</a> construía el árbol de arriba hacia abajo: partía del símbolo inicial y, mirando un token, <b>adivinaba</b> qué regla expandir. El <b>análisis ascendente</b> (<i>bottom-up parsing</i>) parte de los tokens, las hojas, y los agrupa hasta llegar a la raíz. No apuesta: decide qué regla aplicar <b>después</b> de haber visto todo su lado derecho. Por eso reconoce más gramáticas, entre ellas las de recursión por la izquierda, que son las naturales para <code>1 - 2 - 3</code>.</p><p>El analizador tiene una <b>pila</b> (<i>stack</i>) con lo que ya leyó, la <b>entrada</b> (<i>input</i>) con lo que falta, y cuatro acciones: <b>desplazar</b> (<i>shift</i>), pasar el siguiente token a la pila; <b>reducir</b> (<i>reduce</i>), reemplazar lo que hay arriba, si es el lado derecho de una regla <span class="math">A \to \beta</span>, por <span class="math">A</span>; <b>aceptar</b>, cuando la pila tiene solo el símbolo inicial y la entrada se acabó; y <b>error</b>.</p><p>El capítulo usa una gramática de juguete, la de las expresiones con suma, producto, paréntesis e identificadores, que es el esqueleto de los niveles <code>adit</code>, <code>mult</code> y <code>atomo</code> de la <a href="https://aaramirez.github.io/lenguajes-de-programacion/02-sintaxis-concreta-y-abstracta.html" target="_blank" rel="noopener">gramática B de Ceiba</a>:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">(1) E → E + T      (2) E → T</span>
+<span class="ln">(3) T → T * F      (4) T → F</span>
+<span class="ln">(5) F → ( E )      (6) F → id</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>La figura analiza <code>id + id * id</code>. La pila guarda <b>estados</b> (números) y símbolos. Mira el paso 9: la pila tiene <code>E + T</code> y llega un <code>*</code>. Reducir <code>E + T</code> sería un error, porque entonces el <code>*</code> multiplicaría la suma entera. El analizador desplaza, y por eso el producto queda debajo de la suma.</p></div><figure class="fig fig-flujo" id="04-diagrama-1"><div class="lienzo"><svg viewBox="0 0 900 454" style="min-width:760px" role="img" aria-label="Desplazar y reducir con la gramática de expresiones. Tabla de 14 pasos que analiza id más id por id: cada fila muestra la pila de estados y símbolos, la entrada que falta y la acción, que son 5 desplazamientos, 8 reducciones y una aceptación. A la derecha, el árbol de análisis que se va armando desde las hojas: la multiplicación queda debajo de la suma.">
+<defs><marker id="c4d1-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="24" class="t t-xs t-b k-red" text-anchor="start">DESPLAZAR Y REDUCIR: id + id * id CON LA GRAMÁTICA DE EXPRESIONES</text>
+<rect x="10" y="36" width="520" height="26" rx="7" class="c-red"/>
+<text x="20" y="53" class="t t-b" text-anchor="start">Paso</text>
+<text x="62" y="53" class="t t-b" text-anchor="start">Pila (estado y símbolo)</text>
+<text x="260" y="53" class="t t-b" text-anchor="start">Entrada</text>
+<text x="382" y="53" class="t t-b" text-anchor="start">Acción</text>
+<rect x="10" y="62" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="78" class="t t-mono" text-anchor="start">1</text>
+<text x="62" y="78" class="t t-mono" text-anchor="start" style="font-size:11px">0</text>
+<text x="260" y="78" class="t t-mono" text-anchor="start" style="font-size:11px">id + id * id $</text>
+<text x="382" y="78" class="t t-mono k-tra" text-anchor="start" style="font-size:11px">d5 desplazar</text>
+<rect x="10" y="86" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="102" class="t t-mono" text-anchor="start">2</text>
+<text x="62" y="102" class="t t-mono" text-anchor="start" style="font-size:11px">0 5 id</text>
+<text x="260" y="102" class="t t-mono" text-anchor="start" style="font-size:11px">+ id * id $</text>
+<text x="382" y="102" class="t t-mono k-red" text-anchor="start" style="font-size:11px">reducir F → id</text>
+<rect x="10" y="110" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="126" class="t t-mono" text-anchor="start">3</text>
+<text x="62" y="126" class="t t-mono" text-anchor="start" style="font-size:11px">0 3 F</text>
+<text x="260" y="126" class="t t-mono" text-anchor="start" style="font-size:11px">+ id * id $</text>
+<text x="382" y="126" class="t t-mono k-red" text-anchor="start" style="font-size:11px">reducir T → F</text>
+<rect x="10" y="134" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="150" class="t t-mono" text-anchor="start">4</text>
+<text x="62" y="150" class="t t-mono" text-anchor="start" style="font-size:11px">0 2 T</text>
+<text x="260" y="150" class="t t-mono" text-anchor="start" style="font-size:11px">+ id * id $</text>
+<text x="382" y="150" class="t t-mono k-red" text-anchor="start" style="font-size:11px">reducir E → T</text>
+<rect x="10" y="158" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="174" class="t t-mono" text-anchor="start">5</text>
+<text x="62" y="174" class="t t-mono" text-anchor="start" style="font-size:11px">0 1 E</text>
+<text x="260" y="174" class="t t-mono" text-anchor="start" style="font-size:11px">+ id * id $</text>
+<text x="382" y="174" class="t t-mono k-tra" text-anchor="start" style="font-size:11px">d6 desplazar</text>
+<rect x="10" y="182" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="198" class="t t-mono" text-anchor="start">6</text>
+<text x="62" y="198" class="t t-mono" text-anchor="start" style="font-size:11px">0 1 E 6 +</text>
+<text x="260" y="198" class="t t-mono" text-anchor="start" style="font-size:11px">id * id $</text>
+<text x="382" y="198" class="t t-mono k-tra" text-anchor="start" style="font-size:11px">d5 desplazar</text>
+<rect x="10" y="206" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="222" class="t t-mono" text-anchor="start">7</text>
+<text x="62" y="222" class="t t-mono" text-anchor="start" style="font-size:11px">0 1 E 6 + 5 id</text>
+<text x="260" y="222" class="t t-mono" text-anchor="start" style="font-size:11px">* id $</text>
+<text x="382" y="222" class="t t-mono k-red" text-anchor="start" style="font-size:11px">reducir F → id</text>
+<rect x="10" y="230" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="246" class="t t-mono" text-anchor="start">8</text>
+<text x="62" y="246" class="t t-mono" text-anchor="start" style="font-size:11px">0 1 E 6 + 3 F</text>
+<text x="260" y="246" class="t t-mono" text-anchor="start" style="font-size:11px">* id $</text>
+<text x="382" y="246" class="t t-mono k-red" text-anchor="start" style="font-size:11px">reducir T → F</text>
+<rect x="10" y="254" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="270" class="t t-mono" text-anchor="start">9</text>
+<text x="62" y="270" class="t t-mono" text-anchor="start" style="font-size:11px">0 1 E 6 + 9 T</text>
+<text x="260" y="270" class="t t-mono" text-anchor="start" style="font-size:11px">* id $</text>
+<text x="382" y="270" class="t t-mono k-tra" text-anchor="start" style="font-size:11px">d7 desplazar</text>
+<rect x="10" y="278" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="294" class="t t-mono" text-anchor="start">10</text>
+<text x="62" y="294" class="t t-mono" text-anchor="start" style="font-size:11px">0 1 E 6 + 9 T 7 *</text>
+<text x="260" y="294" class="t t-mono" text-anchor="start" style="font-size:11px">id $</text>
+<text x="382" y="294" class="t t-mono k-tra" text-anchor="start" style="font-size:11px">d5 desplazar</text>
+<rect x="10" y="302" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="318" class="t t-mono" text-anchor="start">11</text>
+<text x="62" y="318" class="t t-mono" text-anchor="start" style="font-size:11px">0 1 E 6 + 9 T 7 * 5 id</text>
+<text x="260" y="318" class="t t-mono" text-anchor="start" style="font-size:11px">$</text>
+<text x="382" y="318" class="t t-mono k-red" text-anchor="start" style="font-size:11px">reducir F → id</text>
+<rect x="10" y="326" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="342" class="t t-mono" text-anchor="start">12</text>
+<text x="62" y="342" class="t t-mono" text-anchor="start" style="font-size:11px">0 1 E 6 + 9 T 7 * 10 F</text>
+<text x="260" y="342" class="t t-mono" text-anchor="start" style="font-size:11px">$</text>
+<text x="382" y="342" class="t t-mono k-red" text-anchor="start" style="font-size:11px">reducir T → T * F</text>
+<rect x="10" y="350" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="366" class="t t-mono" text-anchor="start">13</text>
+<text x="62" y="366" class="t t-mono" text-anchor="start" style="font-size:11px">0 1 E 6 + 9 T</text>
+<text x="260" y="366" class="t t-mono" text-anchor="start" style="font-size:11px">$</text>
+<text x="382" y="366" class="t t-mono k-red" text-anchor="start" style="font-size:11px">reducir E → E + T</text>
+<rect x="10" y="374" width="520" height="24" rx="0" class="caja"/>
+<text x="20" y="390" class="t t-mono" text-anchor="start">14</text>
+<text x="62" y="390" class="t t-mono" text-anchor="start" style="font-size:11px">0 1 E</text>
+<text x="260" y="390" class="t t-mono" text-anchor="start" style="font-size:11px">$</text>
+<text x="382" y="390" class="t t-mono k-enl" text-anchor="start" style="font-size:11px">aceptar</text>
+<text x="14" y="420" class="t t-s t-m" text-anchor="start">Desplazar (azul) empuja el símbolo y un estado; reducir (rojo) saca tantos pares como símbolos tiene el lado derecho</text>
+<text x="14" y="436" class="t t-s t-m" text-anchor="start">y empuja la cabeza de la regla con el estado que dice goto. Son 5 desplazamientos, 8 reducciones y 1 aceptación: 14 pasos.</text>
+<text x="570" y="36" class="t t-xs t-b k-red" text-anchor="start">EL ÁRBOL, DE LAS HOJAS A LA RAÍZ</text>
+<path d="M592 230L592 254" class="ln"/>
+<path d="M592 178L592 202" class="ln"/>
+<path d="M592 126L592 150" class="ln"/>
+<path d="M680 230L680 254" class="ln"/>
+<path d="M680 178L680 202" class="ln"/>
+<path d="M768 178L768 202" class="ln"/>
+<path d="M724 126L680 150" class="ln"/>
+<path d="M724 126L724 150" class="ln"/>
+<path d="M724 126L768 150" class="ln"/>
+<path d="M680 74L592 98" class="ln"/>
+<path d="M680 74L636 98" class="ln"/>
+<path d="M680 74L724 98" class="ln"/>
+<rect x="575" y="254" width="34" height="28" rx="7" class="c-enl"/>
+<text x="592" y="272" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">id</text>
+<rect x="575" y="202" width="34" height="28" rx="7" class="c-red"/>
+<text x="592" y="220" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">F</text>
+<rect x="575" y="150" width="34" height="28" rx="7" class="c-red"/>
+<text x="592" y="168" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">T</text>
+<rect x="575" y="98" width="34" height="28" rx="7" class="c-red"/>
+<text x="592" y="116" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">E</text>
+<rect x="619" y="98" width="34" height="28" rx="7" class="c-enl"/>
+<text x="636" y="116" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">+</text>
+<rect x="663" y="254" width="34" height="28" rx="7" class="c-enl"/>
+<text x="680" y="272" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">id</text>
+<rect x="663" y="202" width="34" height="28" rx="7" class="c-red"/>
+<text x="680" y="220" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">F</text>
+<rect x="663" y="150" width="34" height="28" rx="7" class="c-red"/>
+<text x="680" y="168" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">T</text>
+<rect x="707" y="150" width="34" height="28" rx="7" class="c-enl"/>
+<text x="724" y="168" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">*</text>
+<rect x="751" y="202" width="34" height="28" rx="7" class="c-enl"/>
+<text x="768" y="220" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">id</text>
+<rect x="751" y="150" width="34" height="28" rx="7" class="c-red"/>
+<text x="768" y="168" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">F</text>
+<rect x="707" y="98" width="34" height="28" rx="7" class="c-red"/>
+<text x="724" y="116" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">T</text>
+<rect x="663" y="46" width="34" height="28" rx="7" class="c-red"/>
+<text x="680" y="64" class="t t-b t-mono" text-anchor="middle" style="font-size:12px">E</text>
+<text x="570" y="308" class="t t-s t-m" text-anchor="start">Hojas, de izquierda a derecha: id + id * id.</text>
+<text x="570" y="324" class="t t-s t-m" text-anchor="start">El * quedó debajo del +.</text>
+<text x="570" y="340" class="t t-s t-m" text-anchor="start">Cada reducción pega un nodo encima.</text>
+</svg></div><figcaption><b>Desplazar y reducir.</b> Los 14 pasos que analizan <code>id + id * id</code>: 5 desplazamientos (azul), 8 reducciones (rojo) y 1 aceptación. La pila alterna símbolos y los estados del autómata de la sección siguiente. A la derecha, el árbol que va quedando: cada reducción crea un nodo encima de los que sacó de la pila.</figcaption></figure><div class="prose"><h3>Qué se reduce: el asa</h3><p>¿Cuándo reducir? Un análisis ascendente recorre al revés una <b>derivación por la derecha</b> (<i>rightmost derivation</i>), la que reemplaza siempre el no terminal más a la derecha: <span class="math">E \Rightarrow E + T \Rightarrow E + T * F \Rightarrow \cdots \Rightarrow \mathtt{id} + \mathtt{id} * \mathtt{id}</span>. Cada reducción deshace un paso de esa cadena, y lo que se reduce tiene nombre.</p></div><div class="enunciado enunciado-definicion" id="c4-def-asa"><p class="enunciado-t"><b>Definición 4.1</b> <span class="nombre">(asa y prefijo viable)</span></p><p>Si <span class="math">S \Rightarrow^*_{rm} \alpha A w \Rightarrow_{rm} \alpha \beta w</span>, con <span class="math">w</span> formada solo por terminales, el <b>asa</b> (<i>handle</i>) de <span class="math">\alpha\beta w</span> es la regla <span class="math">A \to \beta</span> junto con la posición donde empieza <span class="math">\beta</span>. Un <b>prefijo viable</b> (<i>viable prefix</i>) es un prefijo de una forma sentencial derecha que no pasa del extremo derecho de su asa. Lo que hay en la pila de un analizador LR, sin los estados, es siempre un prefijo viable.</p></div><div class="prose"><p>La dificultad es saber <b>dónde está el asa</b>; el resto del capítulo es cómo la encuentra una máquina con una tabla finita.</p><h3>Por qué LR</h3><p>La <b>L</b> de <b>LR</b> es <i>left-to-right</i> (la entrada se lee de izquierda a derecha) y la <b>R</b>, <i>rightmost</i> (la derivación es por la derecha, al revés). El número de <code>LR(k)</code> es cuántos tokens de <b>anticipo</b> (<i>lookahead</i>) se miran. Knuth presentó la familia en 1965:</p></div><div class="enunciado enunciado-teorema" id="c4-teo-knuth"><p class="enunciado-t"><b>Teorema 4.2</b> <span class="nombre">(de Knuth, 1965)</span></p><p>Un lenguaje libre de contexto es <b>determinista</b> (lo reconoce un <a href="https://aaramirez.github.io/teoria-de-la-computacion/07-automatas-de-pila.html" target="_blank" rel="noopener">autómata de pila determinista</a>) si y solo si tiene una gramática LR(1). Con <span class="math">k &gt; 1</span> no se reconocen más lenguajes.</p></div><div class="prose"><p>La demostración está en el artículo original y aquí no se repite. Importa la consecuencia: con un token de anticipo, LR(1) llega tan lejos como cualquier analizador de pila determinista. Toda gramática LL(1) es LR(1), y no al revés: la gramática de arriba es recursiva por la izquierda, no es LL(1) sin reescribirla, y a un analizador LR no le molesta. La contrapartida es que la tabla no se construye a mano: se usa un generador de analizadores: <code>yacc</code> (<i>Yet Another Compiler-Compiler</i>), su descendiente <code>bison</code> o <code>menhir</code>, el de OCaml. Hay que saber leer lo que dicen.</p></div></section>
+<section><h2>Ítems LR(0) y el autómata canónico</h2><div class="prose"><p>Para saber dónde está el asa hay que recordar <b>cuánto de una regla</b> se ha visto.</p></div><div class="enunciado enunciado-definicion" id="c4-def-item"><p class="enunciado-t"><b>Definición 4.3</b> <span class="nombre">(ítem LR(0))</span></p><p>Un <b>ítem LR(0)</b> (<i>LR(0) item</i>) es una regla con un punto en el lado derecho: <span class="math">[A \to \alpha \bullet \beta]</span>, que se lee «estoy dentro de <span class="math">A</span>, ya vi <span class="math">\alpha</span> y espero <span class="math">\beta</span>». De <span class="math">E \to E + T</span> salen cuatro ítems, desde <span class="math">E \to \bullet E + T</span> hasta <span class="math">E \to E + T \bullet</span>. El último, con el punto al final, es <b>completo</b>: el asa está en la cima y se puede reducir.</p></div><div class="prose"><p>Un estado del analizador es un <b>conjunto de ítems</b>: las posibilidades que siguen abiertas con lo que hay en la pila. Si en la cima está <code>E +</code>, el ítem es <span class="math">E \to E + \bullet T</span>; pero como sigue una <span class="math">T</span>, también están abiertos los que empiezan una <span class="math">T</span> y los que empiezan una <span class="math">F</span>. Agregar esos ítems es la <b>cerradura</b>. Se parte de una gramática <b>aumentada</b> (<i>augmented grammar</i>) con <span class="math">S' \to S</span>, para tener un solo punto de aceptación, y dos funciones lo construyen todo:</p><ul><li><b>Cerradura</b> (<i>closure</i>) de <span class="math">I</span>: mientras algún ítem <span class="math">A \to \alpha \bullet B \beta</span> esté en <span class="math">I</span>, se agregan los <span class="math">B \to \bullet \gamma</span> de cada regla de <span class="math">B</span>. Si espero una <span class="math">B</span>, espero lo que empieza una <span class="math">B</span>.</li><li><b>ir_a</b> (<i>goto</i>) de <span class="math">I</span> con <span class="math">X</span>: la cerradura de los ítems <span class="math">A \to \alpha X \bullet \beta</span> tales que <span class="math">A \to \alpha \bullet X \beta \in I</span>. Es mover el punto sobre <span class="math">X</span>.</li></ul><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">type Item = { regla: number; punto: number };</span>
+<span class="ln"></span>
+<span class="ln">function cerradura(g: Gramatica, I: Item[]): Item[] {</span>
+<span class="ln">  const res = [...I];</span>
+<span class="ln">  for (let i = 0; i &lt; res.length; i++) {            // res crece mientras se recorre</span>
+<span class="ln">    const { regla, punto } = res[i];</span>
+<span class="ln">    const sig = g.reglas[regla].der[punto];        // el símbolo después del punto</span>
+<span class="ln">    if (sig !== undefined &amp;&amp; g.esNoTerminal(sig))</span>
+<span class="ln">      for (const r of g.reglasDe(sig))</span>
+<span class="ln">        if (!res.some(x =&gt; x.regla === r &amp;&amp; x.punto === 0)) res.push({ regla: r, punto: 0 });</span>
+<span class="ln">  }</span>
+<span class="ln">  return res;</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">function irA(g: Gramatica, I: Item[], X: string): Item[] {</span>
+<span class="ln">  const mover = I.filter(it =&gt; g.reglas[it.regla].der[it.punto] === X)</span>
+<span class="ln">                 .map(it =&gt; ({ regla: it.regla, punto: it.punto + 1 }));</span>
+<span class="ln">  return cerradura(g, mover);</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>El <b>autómata canónico LR(0)</b> tiene como estado inicial la cerradura de <span class="math">\{S' \to \bullet S\}</span> y como transiciones <span class="math">I \xrightarrow{X} \text{ir\_a}(I, X)</span>; se agregan estados hasta que no salgan nuevos. Cada estado se identifica por su <b>núcleo</b> (<i>kernel</i>), los ítems con el punto no al inicio (más <span class="math">S' \to \bullet S</span>), porque la cerradura queda determinada por él. Con la gramática de expresiones salen <b>12 estados</b>.</p></div><figure class="fig fig-esquema" id="04-diagrama-2"><div class="lienzo"><svg viewBox="0 0 900 700" style="min-width:760px" role="img" aria-label="Autómata canónico LR(0) de la gramática de expresiones con suma, producto, paréntesis e id, con 12 estados I0 a I11. Cada estado es una caja con sus ítems; el núcleo en negrita y la cerradura en gris. Desde I0 salen flechas con E hacia I1, T hacia I2, F hacia I3, paréntesis abierto hacia I4 e id hacia I5. I1 con más va a I6, I6 con T va a I9, I2 y I9 con por van a I7, I7 con F va a I10, I4 con E va a I8, I8 con paréntesis cerrado va a I11 y con más va a I6. Los estados con ítems completos, I1, I2, I3, I5, I9, I10 e I11, van con fondo azul.">
+<defs><marker id="c4d2-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="18" class="t t-xs t-b k-red" text-anchor="start">AUTÓMATA LR(0) DE LA GRAMÁTICA DE EXPRESIONES: 12 ESTADOS</text>
+<path d="M150.0 216.4L294.4 84.0" class="ln" marker-end="url(#c4d2-m)"/>
+<text x="222.2" y="154.2" class="t t-b t-mono" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;font-size:12px">E</text>
+<path d="M150.0 269.8L260.0 252.9" class="ln" marker-end="url(#c4d2-m)"/>
+<text x="205.0" y="265.4" class="t t-b t-mono" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;font-size:12px">T</text>
+<path d="M150.0 316.2L284.8 385.0" class="ln" marker-end="url(#c4d2-m)"/>
+<text x="217.4" y="354.6" class="t t-b t-mono" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;font-size:12px">F</text>
+<path d="M80.0 346.0L80.0 470.0" class="ln" marker-end="url(#c4d2-m)"/>
+<text x="80.0" y="412.0" class="t t-b t-mono" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;font-size:12px">(</text>
+<path d="M141.7 346.0L305.7 520.0" class="ln" marker-end="url(#c4d2-m)"/>
+<text x="223.7" y="437.0" class="t t-b t-mono" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;font-size:12px">id</text>
+<path d="M390.0 63.0L470.0 71.5" class="ln" marker-end="url(#c4d2-m)"/>
+<text x="430.0" y="71.3" class="t t-b t-mono" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;font-size:12px">+</text>
+<path d="M600.0 71.9L690.0 62.6" class="ln" marker-end="url(#c4d2-m)"/>
+<text x="645.0" y="71.3" class="t t-b t-mono" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;font-size:12px">T</text>
+<path d="M723.3 84.0L575.2 215.0" class="ln" marker-end="url(#c4d2-m)"/>
+<text x="649.2" y="153.5" class="t t-b t-mono" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;font-size:12px">*</text>
+<path d="M390.0 245.3L470.0 248.2" class="ln" marker-end="url(#c4d2-m)"/>
+<text x="430.0" y="250.8" class="t t-b t-mono" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;font-size:12px">*</text>
+<path d="M600.0 246.1L690.0 239.9" class="ln" marker-end="url(#c4d2-m)"/>
+<text x="645.0" y="247.0" class="t t-b t-mono" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;font-size:12px">F</text>
+<path d="M150.0 516.7L470.0 430.5" class="ln" marker-end="url(#c4d2-m)"/>
+<text x="310.0" y="477.6" class="t t-b t-mono" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;font-size:12px">E</text>
+<path d="M600.0 410.8L690.0 407.7" class="ln" marker-end="url(#c4d2-m)"/>
+<text x="645.0" y="413.3" class="t t-b t-mono" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;font-size:12px">)</text>
+<rect x="10" y="215" width="140" height="131" rx="7" class="caja"/>
+<text x="18" y="231" class="t t-b k-red" text-anchor="start">I0</text>
+<text x="18" y="245" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">E' → • E</text>
+<text x="18" y="260" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">E → • E + T</text>
+<text x="18" y="275" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">E → • T</text>
+<text x="18" y="290" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">T → • T * F</text>
+<text x="18" y="305" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">T → • F</text>
+<text x="18" y="320" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">F → • ( E )</text>
+<text x="18" y="335" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">F → • id</text>
+<rect x="260" y="28" width="130" height="56" rx="7" class="c-enl"/>
+<text x="268" y="44" class="t t-b k-red" text-anchor="start">I1</text>
+<text x="268" y="58" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">E' → E •</text>
+<text x="268" y="73" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">E → E • + T</text>
+<rect x="260" y="215" width="130" height="56" rx="7" class="c-enl"/>
+<text x="268" y="231" class="t t-b k-red" text-anchor="start">I2</text>
+<text x="268" y="245" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">E → T •</text>
+<text x="268" y="260" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">T → T • * F</text>
+<rect x="260" y="385" width="130" height="41" rx="7" class="c-enl"/>
+<text x="268" y="401" class="t t-b k-red" text-anchor="start">I3</text>
+<text x="268" y="415" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">T → F •</text>
+<rect x="10" y="470" width="140" height="131" rx="7" class="caja"/>
+<text x="18" y="486" class="t t-b k-red" text-anchor="start">I4</text>
+<text x="18" y="500" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">F → ( • E )</text>
+<text x="18" y="515" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">E → • E + T</text>
+<text x="18" y="530" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">E → • T</text>
+<text x="18" y="545" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">T → • T * F</text>
+<text x="18" y="560" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">T → • F</text>
+<text x="18" y="575" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">F → • ( E )</text>
+<text x="18" y="590" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">F → • id</text>
+<rect x="260" y="520" width="130" height="41" rx="7" class="c-enl"/>
+<text x="268" y="536" class="t t-b k-red" text-anchor="start">I5</text>
+<text x="268" y="550" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">F → id •</text>
+<rect x="470" y="28" width="130" height="101" rx="7" class="caja"/>
+<text x="478" y="44" class="t t-b k-red" text-anchor="start">I6</text>
+<text x="478" y="58" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">E → E + • T</text>
+<text x="478" y="73" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">T → • T * F</text>
+<text x="478" y="88" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">T → • F</text>
+<text x="478" y="103" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">F → • ( E )</text>
+<text x="478" y="118" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">F → • id</text>
+<rect x="470" y="215" width="130" height="71" rx="7" class="caja"/>
+<text x="478" y="231" class="t t-b k-red" text-anchor="start">I7</text>
+<text x="478" y="245" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">T → T * • F</text>
+<text x="478" y="260" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">F → • ( E )</text>
+<text x="478" y="275" class="t t-mono t-m" text-anchor="start" style="font-size:10.5px">F → • id</text>
+<rect x="470" y="385" width="130" height="56" rx="7" class="caja"/>
+<text x="478" y="401" class="t t-b k-red" text-anchor="start">I8</text>
+<text x="478" y="415" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">F → ( E • )</text>
+<text x="478" y="430" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">E → E • + T</text>
+<rect x="690" y="28" width="130" height="56" rx="7" class="c-enl"/>
+<text x="698" y="44" class="t t-b k-red" text-anchor="start">I9</text>
+<text x="698" y="58" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">E → E + T •</text>
+<text x="698" y="73" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">T → T • * F</text>
+<rect x="690" y="215" width="130" height="41" rx="7" class="c-enl"/>
+<text x="698" y="231" class="t t-b k-red" text-anchor="start">I10</text>
+<text x="698" y="245" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">T → T * F •</text>
+<rect x="690" y="385" width="130" height="41" rx="7" class="c-enl"/>
+<text x="698" y="401" class="t t-b k-red" text-anchor="start">I11</text>
+<text x="698" y="415" class="t t-mono t-b" text-anchor="start" style="font-size:10.5px">F → ( E ) •</text>
+<rect x="10" y="615" width="880" height="70" rx="7" class="caja"/>
+<text x="22" y="634" class="t t-s" text-anchor="start">Ítems en negrita: el núcleo del estado. En gris: los que agrega la cerradura. Estados con fondo azul: tienen un ítem completo, con el punto al final (reducir).</text>
+<text x="22" y="651" class="t t-s" text-anchor="start">Para no cruzar líneas no se dibujan las flechas que salen de I4, I6 e I7 hacia estados que ya aparecen: desde I4, T va a I2, F a I3,</text>
+<text x="22" y="668" class="t t-s" text-anchor="start">( a I4 e id a I5 (como desde I0); desde I6, F, ( e id van a I3, I4 e I5; desde I7, ( e id van a I4 e I5; I8 con + va a I6. La tabla SLR las incluye todas.</text>
+</svg></div><figcaption><b>El autómata canónico LR(0) de la gramática de expresiones.</b> Cada caja es un estado: en negrita su núcleo, en gris lo que agrega la cerradura. Las flechas se rotulan con el símbolo que se lee o se acaba de reducir. Con fondo azul, los estados con algún ítem completo, donde se puede reducir. La nota de abajo dice qué flechas no se dibujaron para no cruzar líneas.</figcaption></figure><div class="prose"><h3>Por qué el autómata encuentra las asas</h3><p>Un ítem <span class="math">[A \to \alpha \bullet \beta]</span> es <b>válido</b> para un prefijo viable <span class="math">\gamma = \delta\alpha</span> si existe una derivación por la derecha <span class="math">S' \Rightarrow^*_{rm} \delta A w \Rightarrow_{rm} \delta \alpha \beta w</span>: una posibilidad cierta de que esa regla se esté formando.</p></div><div class="enunciado enunciado-teorema" id="c4-teo-prefijos"><p class="enunciado-t"><b>Teorema 4.4</b> <span class="nombre">(el autómata LR(0) reconoce los prefijos viables)</span></p><p>Sea <span class="math">G</span> una gramática aumentada en la que todo símbolo deriva una cadena de terminales. Para toda cadena <span class="math">\gamma</span>, el estado al que llega el autómata leyendo <span class="math">\gamma</span> desde el inicial es el conjunto de los ítems válidos para <span class="math">\gamma</span>. En particular, llega a un estado si y solo si <span class="math">\gamma</span> es un prefijo viable.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c4-teo-prefijos">Teorema 4.4</a></summary><p>Se prueba que todo ítem del estado es válido, por inducción sobre <span class="math">|\gamma|</span>. El sentido contrario se demuestra por inducción sobre el largo de la derivación y sigue el mismo razonamiento al revés; está en el libro del dragón (Aho, Lam, Sethi y Ullman, secciones 4.5 a 4.8). <b>Cerradura</b>: sea válido <span class="math">[B \to \delta' \bullet C \eta]</span> para <span class="math">\gamma</span>, es decir, <span class="math">S' \Rightarrow^*_{rm} \delta B w \Rightarrow_{rm} \delta \delta' C \eta w</span> con <span class="math">\gamma = \delta\delta'</span>, y sea <span class="math">C \to \zeta</span> una regla. Como <span class="math">\eta</span> deriva una cadena <span class="math">x</span> de terminales, <span class="math">\delta \delta' C \eta w \Rightarrow^* \delta \delta' C\, x w \Rightarrow \delta \delta' \zeta\, x w</span>, que hace válido <span class="math">[C \to \bullet \zeta]</span> para <span class="math">\gamma</span>. <b>Base</b>, <span class="math">\gamma = \varepsilon</span>: <span class="math">[S' \to \bullet S]</span> es válido (cero pasos) y el estado inicial es su cerradura. <b>Paso</b>: si <span class="math">[A \to \alpha \bullet X \beta]</span> es válido para <span class="math">\gamma</span>, la misma derivación hace válido <span class="math">[A \to \alpha X \bullet \beta]</span> para <span class="math">\gamma X</span>, y la cerradura agrega solo ítems válidos. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>La consecuencia es de ingeniería: <b>la pila de un analizador LR se resume en un número</b>, el estado de la cima, que ya contiene todo lo que se puede saber de ella. Y el conjunto de los prefijos viables, que parece infinito y recursivo, es un lenguaje <b>regular</b>: lo reconoce el autómata finito de la figura.</p></div><div class="lab" id="04-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Construye el autómata LR(0) de una gramática pequeña y mira los estados con sus ítems</h3></div><p class="hint">Parte con la gramática de expresiones (12 estados). Cámbiala a «L = R» o escribe la tuya, una regla por línea. Elige LR(0), LALR o LR(1) canónico y compara el número de estados que aparece arriba. Haz clic en un estado para resaltar de dónde viene y a dónde va.</p><style>
+[id="04-lab-1"] .l41-g{font:500 .85rem/1.5 var(--f-mono);width:100%;box-sizing:border-box;min-height:5.6rem;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);resize:vertical}
+[id="04-lab-1"] .l41-lienzo{overflow:auto;max-height:620px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px}
+[id="04-lab-1"] .l41-lienzo svg{display:block}
+[id="04-lab-1"] .l41-chips{display:flex;flex-wrap:wrap;gap:6px}
+[id="04-lab-1"] .l41-chips button{font:600 .8rem var(--f-mono);padding:5px 9px}
+[id="04-lab-1"] .l41-tit{font:700 .72rem var(--f-display);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+[id="04-lab-1"] .l41-cuenta{display:flex;flex-wrap:wrap;gap:8px}
+[id="04-lab-1"] .l41-cuenta span{border:1px solid var(--line);border-radius:8px;padding:4px 10px;background:var(--card);font:600 .85rem var(--f-mono)}
+[id="04-lab-1"] .l41-cuenta span.on{border-color:var(--accent);background:var(--paper)}
+</style>
+<div class="opciones">
+  <label>Gramática de partida
+    <select id="l41-pre" aria-label="Elegir una gramática de partida"></select>
+  </label>
+  <label>Ítems del autómata
+    <select id="l41-m" aria-label="Tipo de ítems">
+      <option value="LR(0)">LR(0): sin anticipo</option>
+      <option value="LALR">LALR: LR(0) con anticipos</option>
+      <option value="LR(1)">LR(1) canónico</option>
+    </select>
+  </label>
+</div>
+<div class="l41-tit">La gramática (una regla por línea, alternativas con |, símbolo inicial: el primero)</div>
+<textarea class="l41-g" id="l41-g" spellcheck="false" aria-label="Gramática"></textarea>
+<div class="l41-cuenta" id="l41-n" aria-label="Número de estados según el tipo de ítems"></div>
+<div class="l41-lienzo" id="l41-v"></div>
+<div class="readout texto" id="l41-out" aria-live="polite"><span></span></div>
+<p class="hint">Haz clic en un estado para ver de dónde viene y a dónde va. Los estados con fondo azul tienen un ítem completo (el punto al final): ahí se reduce. Los ítems en negrita son el núcleo; los grises, los que agrega la cerradura. Cambia a «LR(1) canónico» con la gramática de expresiones y cuenta: 22 estados en lugar de 12.</p></div></section>
+<section><h2>SLR, LR(1) canónico y LALR (DeRemer, 1969): potencia frente a tamaño</h2><div class="prose"><p>El autómata dice <b>dónde</b> está el analizador; falta decidir <b>qué hacer</b>. La <b>tabla</b> tiene una fila por estado: la <b>acción</b> (<i>action</i>), por estado y terminal que viene, y el <b>ir_a</b> (<i>goto</i>), por estado y no terminal. Con <span class="math">A \to \alpha \bullet a \beta</span> y <span class="math">a</span> terminal, se <b>desplaza</b> (<code>dN</code>: pasar al estado <span class="math">N</span>). Con un ítem completo <span class="math">A \to \alpha \bullet</span> se <b>reduce</b> (<code>rN</code>: sacar <span class="math">|\alpha|</span> estados y consultar el ir_a de <span class="math">A</span> en el estado que queda). Con <span class="math">S' \to S \bullet</span> y fin de entrada, se <b>acepta</b>. La única decisión pendiente es <b>en qué columnas</b> va cada <code>rN</code>, y de ahí salen los métodos.</p><p><b>LR(0)</b> reduce en todas. Con las expresiones, el estado 2 tiene <span class="math">E \to T \bullet</span> y <span class="math">T \to T \bullet * F</span>, y con <code>*</code> la tabla dice reducir y desplazar a la vez: hay dos conflictos, en los estados 2 y 9. <b>SLR</b> (<i>Simple LR</i>, DeRemer, 1971) reduce <span class="math">A \to \alpha \bullet</span> solo con los terminales de <span class="math">\text{FOLLOW}(A)</span>, los que pueden aparecer justo después de <span class="math">A</span> (se calculan como en el <a href="03-analisis-sintactico-descendente.html">capítulo anterior</a>). Como <span class="math">\text{FOLLOW}(E) = \{\mathtt{fin}, +, )\}</span>, la reducción <span class="math">E \to T</span> no se escribe en la columna <code>*</code>, y los conflictos desaparecen.</p></div><figure class="fig fig-comparacion" id="04-diagrama-3"><div class="lienzo"><svg viewBox="0 0 930 412" style="min-width:760px" role="img" aria-label="La tabla SLR de la gramática de expresiones: doce filas, una por estado, con columnas de acción para id, más, por, paréntesis abierto, paréntesis cerrado y fin, y columnas goto para E, T y F. Las celdas tienen desplazamientos dN, reducciones rN o aceptar. Las seis reglas están a la derecha, con los conjuntos FOLLOW que dicen en qué columnas va cada reducción.">
+<defs><marker id="c4d3-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="18" class="t t-xs t-b k-red" text-anchor="start">LA TABLA SLR DE LA GRAMÁTICA DE EXPRESIONES (de los 12 estados)</text>
+<rect x="10" y="34" width="630" height="26" rx="7" class="c-red"/>
+<text x="38" y="51" class="t t-b t-s" text-anchor="middle">estado</text>
+<text x="97" y="51" class="t t-b t-mono" text-anchor="middle">+</text>
+<text x="159" y="51" class="t t-b t-mono" text-anchor="middle">*</text>
+<text x="221" y="51" class="t t-b t-mono" text-anchor="middle">(</text>
+<text x="283" y="51" class="t t-b t-mono" text-anchor="middle">)</text>
+<text x="345" y="51" class="t t-b t-mono" text-anchor="middle">id</text>
+<text x="407" y="51" class="t t-b t-mono" text-anchor="middle">$</text>
+<text x="485" y="51" class="t t-b t-mono" text-anchor="middle">E</text>
+<text x="547" y="51" class="t t-b t-mono" text-anchor="middle">T</text>
+<text x="609" y="51" class="t t-b t-mono" text-anchor="middle">F</text>
+<text x="252" y="30" class="t t-xs t-b k-red" text-anchor="middle">acción</text>
+<text x="547" y="30" class="t t-xs t-b k-red" text-anchor="middle">ir_a (goto)</text>
+<rect x="10" y="60" width="630" height="26" rx="0" class="caja"/>
+<text x="38" y="77" class="t t-b t-mono" text-anchor="middle">0</text>
+<text x="221" y="77" class="t t-b t-mono k-tra" text-anchor="middle">d4</text>
+<text x="345" y="77" class="t t-b t-mono k-tra" text-anchor="middle">d5</text>
+<text x="485" y="77" class="t t-mono" text-anchor="middle">1</text>
+<text x="547" y="77" class="t t-mono" text-anchor="middle">2</text>
+<text x="609" y="77" class="t t-mono" text-anchor="middle">3</text>
+<rect x="10" y="86" width="630" height="26" rx="0" class="caja"/>
+<text x="38" y="103" class="t t-b t-mono" text-anchor="middle">1</text>
+<text x="97" y="103" class="t t-b t-mono k-tra" text-anchor="middle">d6</text>
+<text x="407" y="103" class="t t-b t-mono k-enl" text-anchor="middle">acc</text>
+<rect x="10" y="112" width="630" height="26" rx="0" class="caja"/>
+<text x="38" y="129" class="t t-b t-mono" text-anchor="middle">2</text>
+<text x="97" y="129" class="t t-b t-mono k-red" text-anchor="middle">r2</text>
+<text x="159" y="129" class="t t-b t-mono k-tra" text-anchor="middle">d7</text>
+<text x="283" y="129" class="t t-b t-mono k-red" text-anchor="middle">r2</text>
+<text x="407" y="129" class="t t-b t-mono k-red" text-anchor="middle">r2</text>
+<rect x="10" y="138" width="630" height="26" rx="0" class="caja"/>
+<text x="38" y="155" class="t t-b t-mono" text-anchor="middle">3</text>
+<text x="97" y="155" class="t t-b t-mono k-red" text-anchor="middle">r4</text>
+<text x="159" y="155" class="t t-b t-mono k-red" text-anchor="middle">r4</text>
+<text x="283" y="155" class="t t-b t-mono k-red" text-anchor="middle">r4</text>
+<text x="407" y="155" class="t t-b t-mono k-red" text-anchor="middle">r4</text>
+<rect x="10" y="164" width="630" height="26" rx="0" class="caja"/>
+<text x="38" y="181" class="t t-b t-mono" text-anchor="middle">4</text>
+<text x="221" y="181" class="t t-b t-mono k-tra" text-anchor="middle">d4</text>
+<text x="345" y="181" class="t t-b t-mono k-tra" text-anchor="middle">d5</text>
+<text x="485" y="181" class="t t-mono" text-anchor="middle">8</text>
+<text x="547" y="181" class="t t-mono" text-anchor="middle">2</text>
+<text x="609" y="181" class="t t-mono" text-anchor="middle">3</text>
+<rect x="10" y="190" width="630" height="26" rx="0" class="caja"/>
+<text x="38" y="207" class="t t-b t-mono" text-anchor="middle">5</text>
+<text x="97" y="207" class="t t-b t-mono k-red" text-anchor="middle">r6</text>
+<text x="159" y="207" class="t t-b t-mono k-red" text-anchor="middle">r6</text>
+<text x="283" y="207" class="t t-b t-mono k-red" text-anchor="middle">r6</text>
+<text x="407" y="207" class="t t-b t-mono k-red" text-anchor="middle">r6</text>
+<rect x="10" y="216" width="630" height="26" rx="0" class="caja"/>
+<text x="38" y="233" class="t t-b t-mono" text-anchor="middle">6</text>
+<text x="221" y="233" class="t t-b t-mono k-tra" text-anchor="middle">d4</text>
+<text x="345" y="233" class="t t-b t-mono k-tra" text-anchor="middle">d5</text>
+<text x="547" y="233" class="t t-mono" text-anchor="middle">9</text>
+<text x="609" y="233" class="t t-mono" text-anchor="middle">3</text>
+<rect x="10" y="242" width="630" height="26" rx="0" class="caja"/>
+<text x="38" y="259" class="t t-b t-mono" text-anchor="middle">7</text>
+<text x="221" y="259" class="t t-b t-mono k-tra" text-anchor="middle">d4</text>
+<text x="345" y="259" class="t t-b t-mono k-tra" text-anchor="middle">d5</text>
+<text x="609" y="259" class="t t-mono" text-anchor="middle">10</text>
+<rect x="10" y="268" width="630" height="26" rx="0" class="caja"/>
+<text x="38" y="285" class="t t-b t-mono" text-anchor="middle">8</text>
+<text x="97" y="285" class="t t-b t-mono k-tra" text-anchor="middle">d6</text>
+<text x="283" y="285" class="t t-b t-mono k-tra" text-anchor="middle">d11</text>
+<rect x="10" y="294" width="630" height="26" rx="0" class="caja"/>
+<text x="38" y="311" class="t t-b t-mono" text-anchor="middle">9</text>
+<text x="97" y="311" class="t t-b t-mono k-red" text-anchor="middle">r1</text>
+<text x="159" y="311" class="t t-b t-mono k-tra" text-anchor="middle">d7</text>
+<text x="283" y="311" class="t t-b t-mono k-red" text-anchor="middle">r1</text>
+<text x="407" y="311" class="t t-b t-mono k-red" text-anchor="middle">r1</text>
+<rect x="10" y="320" width="630" height="26" rx="0" class="caja"/>
+<text x="38" y="337" class="t t-b t-mono" text-anchor="middle">10</text>
+<text x="97" y="337" class="t t-b t-mono k-red" text-anchor="middle">r3</text>
+<text x="159" y="337" class="t t-b t-mono k-red" text-anchor="middle">r3</text>
+<text x="283" y="337" class="t t-b t-mono k-red" text-anchor="middle">r3</text>
+<text x="407" y="337" class="t t-b t-mono k-red" text-anchor="middle">r3</text>
+<rect x="10" y="346" width="630" height="26" rx="0" class="caja"/>
+<text x="38" y="363" class="t t-b t-mono" text-anchor="middle">11</text>
+<text x="97" y="363" class="t t-b t-mono k-red" text-anchor="middle">r5</text>
+<text x="159" y="363" class="t t-b t-mono k-red" text-anchor="middle">r5</text>
+<text x="283" y="363" class="t t-b t-mono k-red" text-anchor="middle">r5</text>
+<text x="407" y="363" class="t t-b t-mono k-red" text-anchor="middle">r5</text>
+<text x="664" y="42" class="t t-b" text-anchor="start">Reglas (numeradas)</text>
+<text x="664" y="64" class="t t-mono" text-anchor="start" style="font-size:12px">1:  E → E + T</text>
+<text x="664" y="84" class="t t-mono" text-anchor="start" style="font-size:12px">2:  E → T</text>
+<text x="664" y="104" class="t t-mono" text-anchor="start" style="font-size:12px">3:  T → T * F</text>
+<text x="664" y="124" class="t t-mono" text-anchor="start" style="font-size:12px">4:  T → F</text>
+<text x="664" y="144" class="t t-mono" text-anchor="start" style="font-size:12px">5:  F → ( E )</text>
+<text x="664" y="164" class="t t-mono" text-anchor="start" style="font-size:12px">6:  F → id</text>
+<text x="664" y="214" class="t t-s k-tra t-b" text-anchor="start">dN: desplazar, ir al estado N</text>
+<text x="664" y="232" class="t t-s k-red t-b" text-anchor="start">rN: reducir con la regla N</text>
+<text x="664" y="250" class="t t-s k-enl t-b" text-anchor="start">acc: aceptar. Vacía: error</text>
+<text x="664" y="278" class="t t-s" text-anchor="start">La reducción rN se pone en las</text>
+<text x="664" y="294" class="t t-s" text-anchor="start">columnas de FOLLOW de la cabeza:</text>
+<text x="664" y="310" class="t t-s t-mono" text-anchor="start" style="font-size:11px">FOLLOW(E) = { $, +, ) }</text>
+<text x="664" y="326" class="t t-s t-mono" text-anchor="start" style="font-size:11px">FOLLOW(T) = FOLLOW(F) = { $, +, *, ) }</text>
+<text x="14" y="396" class="t t-s t-m" text-anchor="start">Estado 2 (ítems E → T • y T → T • * F): con * desplaza, con + ) $ reduce. En LR(0) la fila 2 tendría r2 también con *: conflicto.</text>
+</svg></div><figcaption><b>La tabla SLR de la gramática de expresiones.</b> Una fila por estado; las columnas de acción llevan <code>dN</code>, <code>rN</code> o <code>acc</code>; las de ir_a, el estado nuevo después de reducir. Una celda vacía es un error. Las reducciones solo aparecen en las columnas de FOLLOW de la cabeza de su regla.</figcaption></figure><div class="prose"><p>El analizador consulta la celda <span class="math">[t, a]</span> (estado de la cima, terminal) y obra. Es siempre el mismo programa, y lo único que cambia entre un lenguaje y otro son las tablas:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">function analizar(tabla: Tabla, fichas: string[]) {</span>
+<span class="ln">  const pila = [0];                                   // pila de estados</span>
+<span class="ln">  let i = 0;</span>
+<span class="ln">  while (true) {</span>
+<span class="ln">    const a = tabla.accion[pila[pila.length - 1]][fichas[i] ?? "$"];</span>
+<span class="ln">    if (!a) throw new Error("error de sintaxis");</span>
+<span class="ln">    if (a.tipo === "d") { pila.push(a.estado); i++; }            // desplazar</span>
+<span class="ln">    else if (a.tipo === "r") {                                    // reducir</span>
+<span class="ln">      pila.length -= tabla.reglas[a.regla].der.length;</span>
+<span class="ln">      pila.push(tabla.irA[pila[pila.length - 1]][tabla.reglas[a.regla].izq]);</span>
+<span class="ln">    } else return;                                                // aceptar</span>
+<span class="ln">  }</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><h3>Donde SLR se queda corto</h3><p>SLR usa <b>un</b> conjunto por no terminal, sin importar el contexto. A veces es demasiado generoso. La gramática clásica de las asignaciones con punteros,</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">S → L = R | R        L → * R | id        R → L</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>tiene 10 estados LR(0). En el estado 2 conviven <span class="math">S \to L \bullet = R</span> y <span class="math">R \to L \bullet</span>. Como <span class="math">\text{FOLLOW}(R) = \{\mathtt{fin}, =\}</span> (por <code>*id = id</code>), SLR reduce con <code>=</code> y también desplaza <code>=</code>: conflicto. Pero en <b>ese</b> estado, al principio de la frase, reducir a <span class="math">R</span> con <code>=</code> no puede ser correcto. <span class="math">\text{FOLLOW}(R)</span> resume todos los contextos de <span class="math">R</span> y no sabe en cuál está.</p><h3>LR(1): llevar el contexto en el ítem</h3><p>Un <b>ítem LR(1)</b> es un par <span class="math">[A \to \alpha \bullet \beta,\ a]</span>, donde <span class="math">a</span> es el terminal que debe seguir a <span class="math">A</span> <b>en este contexto</b>. En la cerradura, si <span class="math">[A \to \alpha \bullet B \beta,\ a]</span> está en el conjunto, para cada regla <span class="math">B \to \gamma</span> y cada <span class="math">b \in \text{FIRST}(\beta a)</span> (los terminales con que puede empezar <span class="math">\beta a</span>, como en el capítulo anterior) se agrega <span class="math">[B \to \bullet \gamma,\ b]</span>. Se reduce con <span class="math">[A \to \alpha \bullet, a]</span> <b>solo</b> si viene <span class="math">a</span>. En el estado 2 de «L = R» el ítem es <span class="math">[R \to L \bullet,\ \mathtt{fin}]</span> y el conflicto desaparece. El precio es el tamaño: dos estados con el mismo núcleo y anticipos distintos son dos estados. Para las expresiones, el <b>LR(1) canónico tiene 22 estados</b>, contra 12; para «L = R», 14 contra 10. Se consideró impráctico durante años.</p><h3>LALR: unir los estados que solo difieren en el anticipo</h3><p><b>LALR</b> (<i>Look-Ahead LR</i>, de la tesis de Frank DeRemer, 1969) toma el autómata LR(1) y <b>funde</b> los estados con el mismo núcleo, uniendo los anticipos de cada ítem. Queda con la forma del LR(0), con <b>el mismo número de estados</b>: 22 pasan a 12 en las expresiones, y 14 a 10 en «L = R», donde el estado 2 sigue con <span class="math">[R \to L \bullet, \mathtt{fin}]</span> porque ningún otro comparte su núcleo. El libro del dragón cuenta que, en un lenguaje real, LALR y SLR tienen cientos de estados donde el LR(1) canónico tiene miles. Un generador no funde después de construir todo: calcula los anticipos sobre el autómata LR(0) (DeRemer y Pennello, 1982). Variantes como el algoritmo de Pager (1977), que usa Menhir, o <code>IELR</code> en bison, conservan la potencia de LR(1) con un tamaño cercano.</p></div><div class="enunciado enunciado-teorema" id="c4-teo-jerarquia"><p class="enunciado-t"><b>Teorema 4.5</b> <span class="nombre">(jerarquía de los métodos LR)</span></p><p>Si la tabla SLR de una gramática no tiene conflictos, tampoco la LALR; y si la LALR no los tiene, tampoco la LR(1). Las cuatro tablas desplazan igual y difieren solo en dónde reducen.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c4-teo-jerarquia">Teorema 4.5</a></summary><p>Si <span class="math">[A \to \alpha \bullet,\ a]</span> está en un estado LR(1), una derivación por la derecha deja una <span class="math">A</span> seguida de <span class="math">a</span>, así que <span class="math">a \in \text{FOLLOW}(A)</span>. Luego los anticipos de un ítem completo en LALR (unión de los de LR(1)) están dentro de <span class="math">\text{FOLLOW}(A)</span>: LALR reduce en menos columnas que SLR; y tiene, para cada ítem, al menos los anticipos de cada estado LR(1) fundido: reduce en más columnas que LR(1). Si LR(1) tiene dos acciones en una celda, el estado LALR que lo contiene tiene el mismo núcleo y más reducciones, así que esa celda las conserva. Si LALR tiene un conflicto, SLR, que reduce en un conjunto mayor, también. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><figure class="fig fig-comparacion" id="04-diagrama-4"><div class="lienzo"><svg viewBox="0 0 900 566" style="min-width:760px" role="img" aria-label="Potencia frente a tamaño. Tabla de cinco gramáticas contra cuatro métodos, con el número de estados y de conflictos. Expresiones: 12 estados en LR(0), SLR y LALR y 22 en LR(1), sin conflictos salvo en LR(0). L igual R: 10 estados y un conflicto en LR(0) y SLR, ninguno en LALR y LR(1), que tiene 14. A y B con c: 13 estados y conflictos reducir-reducir en LALR, que LR(1), con 14 estados, no tiene. If sin else: un conflicto en todos. Expresiones ambiguas: conflictos en todos. Abajo, cuatro rectángulos anidados: LR(0) dentro de SLR dentro de LALR dentro de LR(1).">
+<defs><marker id="c4d4-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="18" class="t t-xs t-b k-red" text-anchor="start">POTENCIA FRENTE A TAMAÑO: ESTADOS Y CONFLICTOS</text>
+<rect x="10" y="30" width="880" height="30" rx="7" class="c-red"/>
+<text x="20" y="50" class="t t-b" text-anchor="start">Gramática</text>
+<text x="310" y="50" class="t t-b" text-anchor="start">LR(0)</text>
+<text x="435" y="50" class="t t-b" text-anchor="start">SLR</text>
+<text x="560" y="50" class="t t-b" text-anchor="start">LALR</text>
+<text x="685" y="50" class="t t-b" text-anchor="start">LR(1)</text>
+<rect x="10" y="60" width="880" height="44" rx="0" class="caja"/>
+<text x="20" y="87" class="t t-b" text-anchor="start">Expresiones (E, T, F)</text>
+<rect x="306" y="66" width="111" height="32" rx="6" class="c-apl"/>
+<text x="361.5" y="80" class="t t-s t-b" text-anchor="middle">12 estados</text>
+<text x="361.5" y="93" class="t t-s" text-anchor="middle">2 conflictos</text>
+<rect x="431" y="66" width="111" height="32" rx="6" class="c-enl"/>
+<text x="486.5" y="80" class="t t-s t-b" text-anchor="middle">12 estados</text>
+<text x="486.5" y="93" class="t t-s" text-anchor="middle">sin conflictos</text>
+<rect x="556" y="66" width="111" height="32" rx="6" class="c-enl"/>
+<text x="611.5" y="80" class="t t-s t-b" text-anchor="middle">12 estados</text>
+<text x="611.5" y="93" class="t t-s" text-anchor="middle">sin conflictos</text>
+<rect x="681" y="66" width="111" height="32" rx="6" class="c-enl"/>
+<text x="736.5" y="80" class="t t-s t-b" text-anchor="middle">22 estados</text>
+<text x="736.5" y="93" class="t t-s" text-anchor="middle">sin conflictos</text>
+<rect x="10" y="104" width="880" height="44" rx="0" class="caja"/>
+<text x="20" y="131" class="t t-b" text-anchor="start">L = R (punteros)</text>
+<rect x="306" y="110" width="111" height="32" rx="6" class="c-apl"/>
+<text x="361.5" y="124" class="t t-s t-b" text-anchor="middle">10 estados</text>
+<text x="361.5" y="137" class="t t-s" text-anchor="middle">1 conflicto</text>
+<rect x="431" y="110" width="111" height="32" rx="6" class="c-apl"/>
+<text x="486.5" y="124" class="t t-s t-b" text-anchor="middle">10 estados</text>
+<text x="486.5" y="137" class="t t-s" text-anchor="middle">1 conflicto</text>
+<rect x="556" y="110" width="111" height="32" rx="6" class="c-enl"/>
+<text x="611.5" y="124" class="t t-s t-b" text-anchor="middle">10 estados</text>
+<text x="611.5" y="137" class="t t-s" text-anchor="middle">sin conflictos</text>
+<rect x="681" y="110" width="111" height="32" rx="6" class="c-enl"/>
+<text x="736.5" y="124" class="t t-s t-b" text-anchor="middle">14 estados</text>
+<text x="736.5" y="137" class="t t-s" text-anchor="middle">sin conflictos</text>
+<rect x="10" y="148" width="880" height="44" rx="0" class="caja"/>
+<text x="20" y="175" class="t t-b" text-anchor="start">A y B con c</text>
+<rect x="306" y="154" width="111" height="32" rx="6" class="c-apl"/>
+<text x="361.5" y="168" class="t t-s t-b" text-anchor="middle">13 estados</text>
+<text x="361.5" y="181" class="t t-s" text-anchor="middle">6 conflictos</text>
+<rect x="431" y="154" width="111" height="32" rx="6" class="c-apl"/>
+<text x="486.5" y="168" class="t t-s t-b" text-anchor="middle">13 estados</text>
+<text x="486.5" y="181" class="t t-s" text-anchor="middle">2 conflictos</text>
+<rect x="556" y="154" width="111" height="32" rx="6" class="c-apl"/>
+<text x="611.5" y="168" class="t t-s t-b" text-anchor="middle">13 estados</text>
+<text x="611.5" y="181" class="t t-s" text-anchor="middle">2 conflictos</text>
+<rect x="681" y="154" width="111" height="32" rx="6" class="c-enl"/>
+<text x="736.5" y="168" class="t t-s t-b" text-anchor="middle">14 estados</text>
+<text x="736.5" y="181" class="t t-s" text-anchor="middle">sin conflictos</text>
+<rect x="10" y="192" width="880" height="44" rx="0" class="caja"/>
+<text x="20" y="219" class="t t-b" text-anchor="start">if sin else (ambigua)</text>
+<rect x="306" y="198" width="111" height="32" rx="6" class="c-apl"/>
+<text x="361.5" y="212" class="t t-s t-b" text-anchor="middle">9 estados</text>
+<text x="361.5" y="225" class="t t-s" text-anchor="middle">1 conflicto</text>
+<rect x="431" y="198" width="111" height="32" rx="6" class="c-apl"/>
+<text x="486.5" y="212" class="t t-s t-b" text-anchor="middle">9 estados</text>
+<text x="486.5" y="225" class="t t-s" text-anchor="middle">1 conflicto</text>
+<rect x="556" y="198" width="111" height="32" rx="6" class="c-apl"/>
+<text x="611.5" y="212" class="t t-s t-b" text-anchor="middle">9 estados</text>
+<text x="611.5" y="225" class="t t-s" text-anchor="middle">1 conflicto</text>
+<rect x="681" y="198" width="111" height="32" rx="6" class="c-apl"/>
+<text x="736.5" y="212" class="t t-s t-b" text-anchor="middle">16 estados</text>
+<text x="736.5" y="225" class="t t-s" text-anchor="middle">1 conflicto</text>
+<rect x="10" y="236" width="880" height="44" rx="0" class="caja"/>
+<text x="20" y="263" class="t t-b" text-anchor="start">E + E y E * E (ambigua)</text>
+<rect x="306" y="242" width="111" height="32" rx="6" class="c-apl"/>
+<text x="361.5" y="256" class="t t-s t-b" text-anchor="middle">10 estados</text>
+<text x="361.5" y="269" class="t t-s" text-anchor="middle">4 conflictos</text>
+<rect x="431" y="242" width="111" height="32" rx="6" class="c-apl"/>
+<text x="486.5" y="256" class="t t-s t-b" text-anchor="middle">10 estados</text>
+<text x="486.5" y="269" class="t t-s" text-anchor="middle">4 conflictos</text>
+<rect x="556" y="242" width="111" height="32" rx="6" class="c-apl"/>
+<text x="611.5" y="256" class="t t-s t-b" text-anchor="middle">10 estados</text>
+<text x="611.5" y="269" class="t t-s" text-anchor="middle">4 conflictos</text>
+<rect x="681" y="242" width="111" height="32" rx="6" class="c-apl"/>
+<text x="736.5" y="256" class="t t-s t-b" text-anchor="middle">18 estados</text>
+<text x="736.5" y="269" class="t t-s" text-anchor="middle">8 conflictos</text>
+<text x="14" y="302" class="t t-s t-m" text-anchor="start">Un conflicto es una celda (estado, terminal) con más de una acción. Rojo: la tabla no es determinista; azul: sí lo es.</text>
+<text x="14" y="330" class="t t-xs t-b k-red" text-anchor="start">CADA MÉTODO ACEPTA TODO LO DEL ANTERIOR</text>
+<rect x="10" y="342" width="880" height="170" rx="10" class="c-red"/>
+<text x="450" y="360" class="t t-b" text-anchor="middle">LR(1): todas las gramáticas LR(1)</text>
+<rect x="100" y="366" width="700" height="122" rx="10" class="c-tra"/>
+<text x="450" y="384" class="t t-b" text-anchor="middle">LALR(1)</text>
+<rect x="200" y="390" width="500" height="74" rx="10" class="c-enl"/>
+<text x="450" y="408" class="t t-b" text-anchor="middle">SLR(1)</text>
+<rect x="320" y="414" width="260" height="26" rx="10" class="caja"/>
+<text x="450" y="432" class="t t-b" text-anchor="middle">LR(0)</text>
+<text x="14" y="535" class="t t-s t-m" text-anchor="start">Mismo número de estados en LR(0), SLR y LALR (el autómata de núcleos es el mismo); el LR(1) canónico puede tener bastantes más.</text>
+<text x="14" y="551" class="t t-s t-m" text-anchor="start">Las gramáticas LL(1) caben dentro de LR(1). Cada anillo es un conjunto de gramáticas, no de lenguajes: todos son lenguajes deterministas.</text>
+</svg></div><figcaption><b>Potencia frente a tamaño.</b> Cinco gramáticas contra los cuatro métodos, con estados y conflictos (celdas con más de una acción). En las expresiones falla solo LR(0); en «L = R», LR(0) y SLR; en «A y B con c», LR(0), SLR y LALR; en las dos ambiguas fallan todos. Abajo, los métodos como rectángulos anidados.</figcaption></figure><div class="lab" id="04-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>El analizador LALR en marcha: la pila de estados, cada desplazamiento y cada reducción</h3></div><p class="hint">Elige una gramática y una entrada (o escribe las tuyas) y recorre el análisis con «Siguiente» o con el deslizador: ves la entrada, la pila de estados, los subárboles ya construidos, la tabla con la celda consultada y el historial. Cambia el método de la tabla y declara precedencia. Con «A y B con c» y la entrada <code>b c d</code>, mira qué hace LALR.</p><style>
+[id="04-lab-2"] .l42-e{font:500 .95rem var(--f-mono);padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);width:100%;min-width:0;box-sizing:border-box}
+[id="04-lab-2"] .l42-g{font:500 .85rem/1.5 var(--f-mono);width:100%;box-sizing:border-box;min-height:4.6rem;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);resize:vertical}
+[id="04-lab-2"] .l42-chips,[id="04-lab-2"] .l42-cinta,[id="04-lab-2"] .l42-pila{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-end}
+[id="04-lab-2"] .l42-chips button{font:600 .8rem var(--f-mono);padding:5px 9px}
+[id="04-lab-2"] .l42-tit{font:700 .72rem var(--f-display);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+[id="04-lab-2"] .l42-tok{font:600 .9rem var(--f-mono);border:1px solid var(--line);border-radius:6px;padding:3px 9px;background:var(--card)}
+[id="04-lab-2"] .l42-tok.ya{opacity:.35}
+[id="04-lab-2"] .l42-tok.ahora{border-color:var(--accent);border-width:2px;background:var(--paper)}
+[id="04-lab-2"] .l42-par{display:flex;flex-direction:column;align-items:center;gap:2px}
+[id="04-lab-2"] .l42-par i{font:600 .75rem var(--f-mono);font-style:normal;color:var(--muted);min-height:1em}
+[id="04-lab-2"] .l42-par b{font:700 .9rem var(--f-mono);border:1.5px solid var(--c-red);background:var(--c-red-s);border-radius:6px;padding:3px 9px}
+[id="04-lab-2"] .l42-par.cima b{border-color:var(--accent);border-width:3px}
+[id="04-lab-2"] .l42-lienzo{overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px;max-height:300px}
+[id="04-lab-2"] .l42-lienzo svg{display:block}
+[id="04-lab-2"] .l42-scroll{overflow:auto;max-height:300px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+[id="04-lab-2"] table.l42-t{border-collapse:collapse;font:500 .78rem var(--f-mono);width:100%}
+[id="04-lab-2"] table.l42-t th,[id="04-lab-2"] table.l42-t td{border:1px solid var(--line);padding:2px 6px;text-align:center;white-space:nowrap}
+[id="04-lab-2"] table.l42-t th{background:var(--paper);position:sticky;top:0}
+[id="04-lab-2"] table.l42-t td.ahora{outline:3px solid var(--accent);outline-offset:-3px;background:var(--paper)}
+[id="04-lab-2"] table.l42-t td.mal{background:var(--warm-soft);color:var(--warm);font-weight:700}
+[id="04-lab-2"] table.l42-h td{text-align:left}
+[id="04-lab-2"] table.l42-h tr.act td{background:var(--paper);font-weight:700}
+[id="04-lab-2"] .l42-pasos{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+[id="04-lab-2"] .l42-pasos input[type=range]{flex:1;min-width:120px}
+</style>
+<div class="opciones">
+  <label>Gramática
+    <select id="l42-pre" aria-label="Elegir una gramática"></select>
+  </label>
+  <label>Método de la tabla
+    <select id="l42-m" aria-label="Método de construcción de la tabla">
+      <option value="SLR">SLR (con FOLLOW)</option>
+      <option value="LALR" selected>LALR (anticipos unidos)</option>
+      <option value="LR(1)">LR(1) canónico</option>
+      <option value="LR(0)">LR(0) (sin anticipo)</option>
+    </select>
+  </label>
+  <label>Precedencia declarada
+    <select id="l42-p" aria-label="Precedencia declarada">
+      <option value="no">ninguna</option>
+      <option value="si">%left '+' ; %left '*'</option>
+    </select>
+  </label>
+</div>
+<details><summary>Editar la gramática</summary>
+  <textarea class="l42-g" id="l42-g" spellcheck="false" aria-label="Gramática"></textarea>
+</details>
+<label>Entrada (terminales separados por espacios; sin espacios también sirve si no hay ambigüedad)
+  <input class="l42-e" id="l42-e" type="text" autocomplete="off" spellcheck="false" aria-label="Cadena de entrada">
+</label>
+<div class="l42-chips" id="l42-ch" aria-label="Entradas de ejemplo"></div>
+<div class="l42-pasos">
+  <div class="btns"><button type="button" id="l42-ini">⏮ Reiniciar</button><button type="button" id="l42-ant">◀ Anterior</button><button type="button" id="l42-sig">Siguiente ▶</button><button type="button" id="l42-fin">Hasta el final ⏭</button></div>
+  <input type="range" id="l42-r" min="0" max="0" value="0" aria-label="Paso del análisis">
+</div>
+<div class="l42-tit">La entrada (el terminal resaltado es el que se mira)</div>
+<div class="l42-cinta" id="l42-c"></div>
+<div class="l42-tit">La pila: arriba el símbolo, abajo el estado</div>
+<div class="l42-pila" id="l42-pl"></div>
+<div class="readout texto" id="l42-out" aria-live="polite"><span></span></div>
+<div class="l42-tit">Los subárboles que ya están construidos (uno por símbolo de la pila)</div>
+<div class="l42-lienzo" id="l42-a"></div>
+<div class="l42-tit">La tabla (acción y ir_a); la celda que se consulta está marcada</div>
+<div class="l42-scroll" id="l42-tb"></div>
+<div class="l42-tit">Historial de pasos</div>
+<div class="l42-scroll" id="l42-hi"></div>
+<p class="hint">Prueba la gramática «A y B con c» con el método LALR y la entrada <code>b c d</code>: la tabla tiene un conflicto reducir-reducir y la regla por defecto reduce con la primera, así que rechaza una frase válida. Cambia a LR(1) y la acepta. Con «E + E y E * E» sin precedencia, <code>id * id + id</code> se acepta, pero con el árbol equivocado; declara la precedencia y se corrige.</p></div></section>
+<section><h2>Conflictos desplazar-reducir y reducir-reducir, y cómo leerlos</h2><div class="prose"><p>Un <b>conflicto</b> es una celda de la tabla con dos acciones. En un <b>desplazar-reducir</b> (<i>shift/reduce</i>) hay un ítem con el punto antes de un terminal <span class="math">a</span> y un ítem completo que reduce con <span class="math">a</span>. En un <b>reducir-reducir</b> (<i>reduce/reduce</i>), dos ítems completos reducen con el mismo terminal. Cuando una herramienta avisa «1 shift/reduce conflict», no dice que la gramática esté mal escrita: dice que <b>la tabla no es determinista</b> en un punto. Se lee con cinco preguntas (figura): en qué estado, qué dos ítems chocan, con qué terminal, qué frase mínima lleva a ese estado y si el problema es de la <b>gramática</b> (ambigua) o del <b>método</b> (otro la aceptaría).</p></div><figure class="fig fig-esquema" id="04-diagrama-5"><div class="lienzo"><svg viewBox="0 0 900 430" style="min-width:760px" role="img" aria-label="Dos conflictos. A la izquierda, desplazar-reducir en el estado I6 del else colgante: los ítems S → if c then S con el punto al final y S → if c then S con el punto antes de else chocan cuando viene else, porque FOLLOW de S contiene else; bison y yacc eligen desplazar. A la derecha, reducir-reducir: dos estados de LR(1) con los ítems A → c y B → c y anticipos distintos, d y e, se unen en LALR en un estado con anticipos d y e para los dos ítems, y con d o con e el analizador no sabe si reducir a A o a B. Abajo, cinco pasos para leer un conflicto.">
+<defs><marker id="c4d5-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="18" class="t t-xs t-b k-red" text-anchor="start">DOS CONFLICTOS Y DE DÓNDE SALEN</text>
+<rect x="10" y="30" width="435" height="300" rx="7" class="caja"/>
+<text x="22" y="52" class="t t-b k-red" text-anchor="start">Desplazar-reducir: el else colgante</text>
+<text x="22" y="70" class="t t-s t-m" text-anchor="start">Estado I6 de  S → if c then S | if c then S else S | x</text>
+<rect x="30" y="84" width="395" height="50" rx="7" class="c-red"/>
+<text x="42" y="104" class="t t-mono t-b" text-anchor="start" style="font-size:12px">S → if c then S •</text>
+<text x="42" y="124" class="t t-mono t-b" text-anchor="start" style="font-size:12px">S → if c then S • else S</text>
+<text x="250" y="104" class="t t-s" text-anchor="start">reducir con $ y con else</text>
+<text x="250" y="124" class="t t-s" text-anchor="start">desplazar else</text>
+<text x="22" y="160" class="t t-mono t-b" text-anchor="start" style="font-size:12px">FOLLOW(S) = { $, else }</text>
+<text x="22" y="180" class="t t-s" text-anchor="start">La regla corta se reduciría con $ y con else.</text>
+<rect x="30" y="196" width="180" height="44" rx="7" class="c-apl"/>
+<text x="120" y="214" class="t t-s t-b" text-anchor="middle">con else:</text>
+<text x="120" y="230" class="t t-s" text-anchor="middle">reducir  o  desplazar</text>
+<rect x="235" y="196" width="190" height="44" rx="7" class="c-tra"/>
+<text x="330" y="214" class="t t-s t-b" text-anchor="middle">bison y yacc eligen</text>
+<text x="330" y="230" class="t t-s" text-anchor="middle" style="font-size:10.5px">desplazar (else al if más cercano)</text>
+<text x="22" y="266" class="t t-s t-b k-warm" text-anchor="start">No lo arregla SLR, ni LALR, ni LR(1): la gramática es ambigua.</text>
+<text x="22" y="284" class="t t-s" text-anchor="start">Se arregla con precedencia (%nonassoc), reescribiendo la</text>
+<text x="22" y="300" class="t t-s" text-anchor="start">gramática (if cerrado y abierto) o exigiendo el else.</text>
+<rect x="455" y="30" width="435" height="300" rx="7" class="caja"/>
+<text x="467" y="52" class="t t-b k-red" text-anchor="start">Reducir-reducir: LALR mezcla dos estados de LR(1)</text>
+<text x="467" y="70" class="t t-s t-m" text-anchor="start" style="font-size:10px">Gramática  S → a A d | b B d | a B e | b A e ;  A → c ;  B → c</text>
+<rect x="467" y="84" width="180" height="60" rx="7" class="caja"/>
+<text x="477" y="102" class="t t-s t-b" text-anchor="start">LR(1), estado 6 (tras a c)</text>
+<text x="477" y="120" class="t t-mono" text-anchor="start" style="font-size:11.5px">A → c •   [d]</text>
+<text x="477" y="136" class="t t-mono" text-anchor="start" style="font-size:11.5px">B → c •   [e]</text>
+<rect x="467" y="160" width="180" height="60" rx="7" class="caja"/>
+<text x="477" y="178" class="t t-s t-b" text-anchor="start">LR(1), estado 9 (tras b c)</text>
+<text x="477" y="196" class="t t-mono" text-anchor="start" style="font-size:11.5px">B → c •   [d]</text>
+<text x="477" y="212" class="t t-mono" text-anchor="start" style="font-size:11.5px">A → c •   [e]</text>
+<path d="M647 114L700 150" class="ln" marker-end="url(#c4d5-m)"/>
+<path d="M647 190L700 160" class="ln" marker-end="url(#c4d5-m)"/>
+<rect x="705" y="114" width="175" height="90" rx="7" class="c-apl"/>
+<text x="715" y="132" class="t t-s t-b" text-anchor="start">LALR, estado 6</text>
+<text x="715" y="150" class="t t-mono" text-anchor="start" style="font-size:11.5px">A → c •   [d e]</text>
+<text x="715" y="166" class="t t-mono" text-anchor="start" style="font-size:11.5px">B → c •   [d e]</text>
+<text x="715" y="188" class="t t-s" text-anchor="start">con d o con e:</text>
+<text x="715" y="200" class="t t-s t-b" text-anchor="start">¿A o B?</text>
+<text x="467" y="248" class="t t-s" text-anchor="start">Mismo núcleo, anticipos distintos: LR(1) los separa y</text>
+<text x="467" y="264" class="t t-s" text-anchor="start">LALR los une. Con d, la unión no sabe si reducir a A o B.</text>
+<text x="467" y="288" class="t t-s t-b k-warm" text-anchor="start">Desplazar-reducir nuevo: nunca puede aparecer al unir</text>
+<text x="467" y="304" class="t t-s t-b k-warm" text-anchor="start">(demostración en el texto). Reducir-reducir, sí.</text>
+<rect x="10" y="345" width="880" height="70" rx="7" class="caja"/>
+<text x="22" y="365" class="t t-s" text-anchor="start">Cómo leer un conflicto: 1) en qué estado ocurre; 2) qué dos ítems chocan (uno con el punto antes del terminal, otro completo,</text>
+<text x="22" y="382" class="t t-s" text-anchor="start">o dos completos); 3) con qué terminal; 4) qué frase mínima lleva a ese estado (la pila de ese momento); 5) si la gramática es ambigua</text>
+<text x="22" y="399" class="t t-s" text-anchor="start">(arreglar la gramática o declarar precedencia) o solo débil frente al método (usar LR(1) o reescribir).</text>
+</svg></div><figcaption><b>Dos conflictos y de dónde salen.</b> A la izquierda, el desplazar-reducir del <code>else</code> colgante: en el estado 6, <span class="math">S \to \text{if c then } S \bullet</span> reduce con <code>else</code> (porque <span class="math">\text{FOLLOW}(S) = \{\mathtt{fin}, \text{else}\}</span>) y <span class="math">S \to \text{if c then } S \bullet \text{else } S</span> lo desplaza. A la derecha, el reducir-reducir que inventa LALR al fundir dos estados de LR(1).</figcaption></figure><div class="prose"><h3>Desplazar-reducir: la gramática es ambigua</h3><p>El <code>else</code> colgante de <a href="https://aaramirez.github.io/lenguajes-de-programacion/02-sintaxis-concreta-y-abstracta.html" target="_blank" rel="noopener">Lenguajes de programación</a> aparece aquí como conflicto. Con la variante de juguete donde el <code>if</code> puede no llevar <code>else</code>,</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">S → if c then S | if c then S else S | x</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>el autómata LR(0) tiene 9 estados y en el 6 chocan los dos ítems de la figura. Ningún método lo arregla: con LR(1) canónico, de 16 estados, el conflicto sigue. La razón es de fondo.</p></div><div class="enunciado enunciado-teorema" id="c4-teo-ambigua"><p class="enunciado-t"><b>Teorema 4.6</b> <span class="nombre">(una gramática ambigua no es LR(k))</span></p><p>Ninguna gramática ambigua es LR(k), para ningún <span class="math">k</span>.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c4-teo-ambigua">Teorema 4.6</a></summary><p>Supón una gramática LR(1) con tabla sin conflictos y una frase <span class="math">w</span> con dos árboles distintos. Cada árbol da una derivación por la derecha distinta, y su reverso es una sucesión de reducciones de asas. Como la tabla es correcta, cada una de esas sucesiones es un cómputo del analizador: en cada paso, su acción está en la celda consultada. Los dos cómputos parten del mismo estado con la misma entrada y son distintos, así que difieren en algún paso: esa celda tiene dos acciones, un conflicto. Contradicción. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>Si un conflicto desplazar-reducir sobrevive a LR(1) canónico, la gramática es ambigua o pide más de un token de anticipo. Con ambigüedad hay tres salidas: <b>cambiar el lenguaje</b> (en Ceiba el <code>if</code> siempre lleva <code>else</code> y no existe este conflicto), <b>reescribir la gramática</b> o <b>declarar precedencia</b>. Reescribirla separa los <code>if</code> cerrados de los abiertos:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">S → M | U</span>
+<span class="ln">M → if c then M else M | x                 (cerrado: nadie espera un else)</span>
+<span class="ln">U → if c then S | if c then M else U       (abierto: puede faltar un else)</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>El <code>else</code> solo puede ir con un <code>if</code> cuya rama <code>then</code> ya está cerrada: la regla de C y Java. Es no ambigua y su tabla SLR no tiene conflictos (13 estados; 20 en LR(1) canónico), pero la gramática es más grande y menos legible; por eso se prefiere la precedencia, en la sección siguiente.</p><h3>Reducir-reducir: lo que LALR inventa</h3><p>Un reducir-reducir dice que el analizador no sabe <b>qué regla</b> completó, y suele ser un defecto real. Pero LALR puede inventarlo, la sorpresa más famosa del método:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">S → a A d | b B d | a B e | b A e        A → c        B → c</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>La gramática es no ambigua y LR(1) la analiza sin conflictos: tras <code>a c</code> y <code>b c</code> hay dos estados distintos, porque los contextos piden cosas distintas. Son</p><div class="math-display">\{[A \to c \bullet,\ d],\ [B \to c \bullet,\ e]\} \quad\text{y}\quad \{[B \to c \bullet,\ d],\ [A \to c \bullet,\ e]\}.</div><p>Tienen el mismo núcleo y LALR los funde en <span class="math">\{[A \to c \bullet,\ d/e],\ [B \to c \bullet,\ d/e]\}</span>: con <code>d</code> o con <code>e</code> hay dos reducciones posibles. LR(1) tiene 14 estados y LALR 13: se fundió justo este par. Lo que <b>nunca</b> pasa al fundir es un desplazar-reducir nuevo.</p></div><div class="enunciado enunciado-teorema" id="c4-teo-lalr"><p class="enunciado-t"><b>Teorema 4.7</b> <span class="nombre">(LALR no crea conflictos desplazar-reducir)</span></p><p>Si la tabla LR(1) de una gramática no tiene conflictos desplazar-reducir, la LALR(1) tampoco. La LALR(1) sí puede tener reducir-reducir que la LR(1) no tiene.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c4-teo-lalr">Teorema 4.7</a></summary><p>Sea <span class="math">I</span> un estado de LALR, fusión de los estados LR(1) <span class="math">I_1, \dots, I_n</span> de un mismo núcleo, con un conflicto desplazar-reducir en el terminal <span class="math">a</span>: un ítem <span class="math">[A \to \alpha \bullet,\ a]</span> y un ítem <span class="math">[B \to \beta \bullet a \gamma,\ b]</span>. El anticipo <span class="math">a</span> de <span class="math">[A \to \alpha \bullet]</span> viene de la unión: existe un <span class="math">I_k</span> donde <span class="math">[A \to \alpha \bullet,\ a]</span> está. Pero <span class="math">B \to \beta \bullet a \gamma</span> está, como núcleo, en todos los estados fundidos (los ítems sin anticipo son los mismos), también en <span class="math">I_k</span>, con algún anticipo <span class="math">b'</span>. Entonces <span class="math">I_k</span> ya tenía el mismo conflicto desplazar-reducir en LR(1). Contradicción. La segunda afirmación la prueba el ejemplo de arriba. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>Desplazar depende solo del núcleo, y fundir cambia solo los anticipos, que son lo único que decide <b>reducir</b>. Dos reducciones que el contexto distinguía se disputan ahora el mismo terminal. Por eso, cuando bison dice «reduce/reduce» en una gramática que parecía sana, la sospecha es que dos contextos distintos comparten núcleo, y suele arreglarse agregando o separando un no terminal que los distinga.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Un reducir-reducir que inventa LALR, con una biblioteca de Python</h3></div><p>Vas a pasarle a Lark, una biblioteca de Python que construye analizadores LALR(1) y analizadores generales de Earley (<i>Earley parser</i>, de Jay Earley, 1970), la gramática de «A y B con c». También instala <code>ply</code> (<i>Python Lex-Yacc</i>), que usa la práctica siguiente. Necesitas Python 3.8 o más reciente; el entorno virtual aísla la instalación. En Debian y Ubuntu, si <code>venv</code> falla, instala antes <code>python3-venv</code> (<code>sudo apt install python3-venv</code>).</p><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>mkdir compi</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cd compi</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m venv entorno</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>entorno\Scripts\python -m pip install lark ply</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>mkdir compi</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cd compi</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 -m venv entorno</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>entorno/bin/python -m pip install lark ply</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>Guarda este programa como <code>conflicto_rr.py</code>:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">from lark import Lark</span>
+<span class="ln"></span>
+<span class="ln"># S -&gt; a A d | b B d | a B e | b A e ;  A -&gt; c ;  B -&gt; c</span>
+<span class="ln">gramatica = """</span>
+<span class="ln">s: "a" a "d" | "b" b "d" | "a" b "e" | "b" a "e"</span>
+<span class="ln">a: "c"</span>
+<span class="ln">b: "c"</span>
+<span class="ln">"""</span>
+<span class="ln"></span>
+<span class="ln">try:</span>
+<span class="ln">    Lark(gramatica, start="s", parser="lalr")</span>
+<span class="ln">except Exception as e:</span>
+<span class="ln">    print(type(e).__name__)</span>
+<span class="ln">    print(e)</span>
+<span class="ln"></span>
+<span class="ln"># Un analizador general (Earley) acepta la misma gramática</span>
+<span class="ln">general = Lark(gramatica, start="s", parser="earley")</span>
+<span class="ln">print(general.parse("bcd").pretty())</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="2" style="counter-reset:st 1"><li><span>Corre el programa.</span></li></ol><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>entorno\Scripts\python conflicto_rr.py</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>entorno/bin/python conflicto_rr.py</code><button type="button" class="copiar">Copiar</button></div></div></div><p><b>Qué observar:</b> el intento LALR falla con un <code>GrammarError</code>: «Reduce/Reduce collision» en los terminales <code>D</code> y <code>E</code> entre las reglas <code>a : C</code> y <code>b : C</code>, que son los ítems <span class="math">A \to c \bullet</span> y <span class="math">B \to c \bullet</span> del estado fundido (Lark escribe los terminales en mayúscula y puede listarlos en cualquier orden). La gramática es no ambigua y LR(1) la aceptaría, pero Lark ofrece LALR, Earley y CYK (<i>Cocke-Younger-Kasami</i>, otro algoritmo general); esta práctica usa los dos primeros, y Earley sí la acepta: no construye una tabla determinista, explora las dos lecturas, y el hijo <code>b</code> del árbol es la regla <span class="math">B \to c</span>.</p></div></section>
+<section><h2>yacc, bison y la precedencia declarada</h2><div class="prose"><p>La herramienta que popularizó LALR es <b>yacc</b>, de Stephen Johnson, en los Laboratorios Bell, hacia 1975. Recibe una gramática con acciones y produce un analizador en C. <b>bison</b> es el descendiente de GNU (<i>GNU's Not Unix</i>, el proyecto de software libre) y sigue siendo la herramienta estándar: PostgreSQL y PHP (<i>PHP: Hypertext Preprocessor</i>) lo usan, entre muchos. Otros lenguajes tienen los suyos: <code>ply</code> y <code>lark</code> en Python, <code>menhir</code> en OCaml, <code>happy</code> en Haskell, <code>lalrpop</code> en Rust. La figura muestra el flujo: de la gramática salen las tablas y una función <code>yyparse</code>, que pide tokens a <code>yylex</code>, el analizador léxico del <a href="02-analisis-lexico.html">capítulo 2</a>, más un informe de conflictos. El analizador generado es siempre el programa de la sección anterior.</p></div><figure class="fig fig-flujo" id="04-diagrama-6"><div class="lienzo"><svg viewBox="0 0 900 430" style="min-width:760px" role="img" aria-label="El flujo de bison. Un archivo de gramática con reglas, declaraciones de tokens, precedencias y acciones entra a bison o yacc, que construye el autómata LALR(1) y produce un archivo en C con las tablas y la función yyparse, que usa la función yylex de tu programa para pedir los tokens; también produce un informe de conflictos. Abajo, la regla para resolver un conflicto desplazar-reducir comparando la precedencia de la regla con la del terminal que viene: si la regla es mayor se reduce, si es menor se desplaza, y si son iguales decide la asociatividad. A la derecha, ejemplos de declaraciones de menor a mayor precedencia.">
+<defs><marker id="c4d6-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="18" class="t t-xs t-b k-red" text-anchor="start">DE LA GRAMÁTICA A UN ANALIZADOR: EL FLUJO DE BISON Y LA PRECEDENCIA DECLARADA</text>
+<rect x="10" y="40" width="150" height="60" rx="7" class="caja"/>
+<text x="85" y="67" class="t t-b t-s" text-anchor="middle">gramatica.y</text>
+<text x="85" y="83" class="t t-s t-m" text-anchor="middle">reglas, %token,</text>
+<rect x="220" y="40" width="150" height="60" rx="7" class="c-red"/>
+<text x="295" y="67" class="t t-b t-s" text-anchor="middle">bison / yacc</text>
+<text x="295" y="83" class="t t-s t-m" text-anchor="middle">construye el autómata LALR(1)</text>
+<rect x="430" y="40" width="150" height="60" rx="7" class="c-enl"/>
+<text x="505" y="67" class="t t-b t-s" text-anchor="middle">gramatica.tab.c</text>
+<text x="505" y="83" class="t t-s t-m" text-anchor="middle">tablas + yyparse()</text>
+<rect x="640" y="40" width="120" height="60" rx="7" class="caja"/>
+<text x="700" y="67" class="t t-b t-s" text-anchor="middle">tu programa</text>
+<text x="700" y="83" class="t t-s t-m" text-anchor="middle">yylex() da los tokens</text>
+<path d="M160 70L218 70" class="ln" marker-end="url(#c4d6-m)"/>
+<path d="M370 70L428 70" class="ln" marker-end="url(#c4d6-m)"/>
+<path d="M580 70L638 70" class="ln" marker-end="url(#c4d6-m)"/>
+<rect x="220" y="130" width="150" height="44" rx="7" class="c-apl"/>
+<text x="295" y="149" class="t t-b t-s" text-anchor="middle">informe de conflictos</text>
+<text x="295" y="165" class="t t-s t-m" text-anchor="middle">bison -v: gramatica.output</text>
+<path d="M295 100L295 128" class="ln" marker-end="url(#c4d6-m)"/>
+<text x="14" y="205" class="t t-xs t-b k-red" text-anchor="start">EL ANALIZADOR GENERADO ES SIEMPRE EL MISMO PROGRAMA PEQUEÑO</text>
+<text x="14" y="225" class="t t-s" text-anchor="start">Una pila de estados y dos tablas (acción e ir_a). Lo único que cambia entre un lenguaje y otro son las tablas y las acciones semánticas.</text>
+<text x="14" y="260" class="t t-xs t-b k-red" text-anchor="start">RESOLVER UN CONFLICTO DESPLAZAR-REDUCIR CON PRECEDENCIAS</text>
+<rect x="10" y="272" width="430" height="140" rx="7" class="caja"/>
+<text x="22" y="292" class="t t-s" text-anchor="start">Se compara la precedencia de la regla (la de su último</text>
+<text x="22" y="308" class="t t-s" text-anchor="start">terminal, o la de %prec) con la del terminal que viene.</text>
+<text x="22" y="334" class="t t-mono t-b k-red" text-anchor="start" style="font-size:12px">regla mayor que terminal  →  reducir</text>
+<text x="22" y="354" class="t t-mono t-b k-tra" text-anchor="start" style="font-size:12px">regla menor que terminal  →  desplazar</text>
+<text x="22" y="374" class="t t-mono t-b k-enl" text-anchor="start" style="font-size:12px">iguales: %left → reducir; %right → desplazar;</text>
+<text x="22" y="392" class="t t-mono t-b k-enl" text-anchor="start" style="font-size:12px">        %nonassoc → error de sintaxis</text>
+<rect x="460" y="272" width="430" height="140" rx="7" class="c-red"/>
+<text x="472" y="292" class="t t-s t-b" text-anchor="start">Las declaraciones se escriben de menor a mayor</text>
+<text x="472" y="316" class="t t-mono" text-anchor="start" style="font-size:12px">%left  '+' '-'</text>
+<text x="472" y="334" class="t t-mono" text-anchor="start" style="font-size:12px">%left  '*' '/'</text>
+<text x="472" y="352" class="t t-mono" text-anchor="start" style="font-size:12px">%nonassoc THEN</text>
+<text x="472" y="370" class="t t-mono" text-anchor="start" style="font-size:12px">%nonassoc ELSE</text>
+<text x="660" y="316" class="t t-s" text-anchor="start">* ata más que +</text>
+<text x="660" y="334" class="t t-s" text-anchor="start">(va en una línea posterior)</text>
+<text x="660" y="352" class="t t-s" text-anchor="start">else ata más que then:</text>
+<text x="660" y="370" class="t t-s" text-anchor="start">desplaza: else es del if más cercano</text>
+</svg></div><figcaption><b>Del archivo <code>.y</code> al analizador.</b> Bison lee la gramática, con sus declaraciones de tokens y de precedencia, construye el autómata LALR(1) y escribe un archivo en C con las tablas y <code>yyparse</code>, que usa la función <code>yylex</code> del programa; con <code>-v</code> escribe además un informe del autómata. Abajo, cómo resuelven las precedencias un conflicto desplazar-reducir, y a la derecha un ejemplo de declaraciones.</figcaption></figure><div class="prose"><p>Un fragmento de la gramática de expresiones en bison (<code>$1</code>, <code>$2</code> y <code>$3</code> son los valores de los símbolos del lado derecho; <code>$$</code>, el de la cabeza):</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">%token NUM</span>
+<span class="ln">%left '+' '-'</span>
+<span class="ln">%left '*' '/'</span>
+<span class="ln">%right NEG</span>
+<span class="ln">%%</span>
+<span class="ln">expr : expr '+' expr   { $$ = $1 + $3; }</span>
+<span class="ln">     | expr '*' expr   { $$ = $1 * $3; }</span>
+<span class="ln">     | '-' expr %prec NEG { $$ = -$2; }</span>
+<span class="ln">     | '(' expr ')'    { $$ = $2; }</span>
+<span class="ln">     | NUM</span>
+<span class="ln">     ;</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Esta gramática es <b>ambigua</b> y tendría conflictos sin las líneas <code>%left</code> y <code>%right</code>, las <b>declaraciones de precedencia</b> (<i>precedence declarations</i>): se escriben de <b>menor a mayor</b> y dan a cada terminal un nivel y una asociatividad. Con un conflicto desplazar-reducir entre el ítem completo <span class="math">A \to \alpha \bullet</span> y el terminal <span class="math">t</span>, bison compara la <b>precedencia de la regla</b> (la de su último terminal, o la de <code>%prec</code>) con la de <span class="math">t</span>. Si la de la regla es <b>mayor</b>, <b>reduce</b>; si es <b>menor</b>, <b>desplaza</b>; si son <b>iguales</b>, decide la asociatividad: <code>%left</code> reduce, <code>%right</code> desplaza y <code>%nonassoc</code> da error de sintaxis. Si la regla o el terminal no tienen precedencia, el conflicto <b>sigue</b> y bison lo avisa y desplaza (o, entre dos reducciones, elige la regla que aparece primero).</p><p>Con <code>id + id * id</code>, en <span class="math">E \to E + E \bullet</span> cuando viene <code>*</code>, la regla tiene el nivel de <code>+</code>, menor, y se <b>desplaza</b>: el producto queda debajo. Con <code>id + id + id</code>, los dos niveles coinciden y <code>%left</code> reduce: la suma agrupa a la izquierda. <code>%prec NEG</code> da al menos unario un nivel propio, el de un terminal que no existe, para que ate más que <code>*</code>.</p><p><b>ceibac no usa esto</b>: su analizador es de descenso recursivo y Pratt (capítulo 3), que dan mejores mensajes de error y no necesitan generador. Pero la tabla de Ceiba se escribiría con las mismas declaraciones, en el orden de las potencias de enlace del capítulo 3:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">%right ';'</span>
+<span class="ln">%nonassoc ASIGNA            /* := */</span>
+<span class="ln">%right O                    /* || */</span>
+<span class="ln">%right Y                    /* &amp;&amp; */</span>
+<span class="ln">%nonassoc IGUAL DIST MENOR MENORIG MAYOR MAYORIG</span>
+<span class="ln">%right CONS                 /* :: */</span>
+<span class="ln">%left '+' '-' '^'</span>
+<span class="ln">%left '*' '/' '%'</span>
+<span class="ln">%right NEG NO               /* prefijos */</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><h3>El <code>else</code> colgante con precedencia</h3><p>La regla <span class="math">S \to \text{if c then } S</span> tiene como último terminal a <code>then</code>, y el terminal en conflicto es <code>else</code>. Con</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">%nonassoc THEN</span>
+<span class="ln">%nonassoc ELSE</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p><code>ELSE</code> queda con un nivel <b>mayor</b>; la regla es menor y se <b>desplaza</b>: el <code>else</code> va con el <code>if</code> más cercano, la convención usual. Si se invierte el orden, la regla corta gana siempre y un <code>else</code> ya no se acepta tras un <code>then</code> completo: el lenguaje pierde el <code>if-else</code>. Con los dos en el mismo nivel y <code>%nonassoc</code>, el analizador da error. El laboratorio explora todo esto.</p></div><div class="lab" id="04-lab-3"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Provoca el conflicto del <code>else</code> colgante y resuélvelo con una declaración de precedencia</h3></div><p class="hint">Parte sin declaraciones: el informe avisa un conflicto desplazar-reducir en el estado 6 y el <code>else</code> se une al <code>if</code> más cercano por la regla por defecto. Prueba los preajustes o escribe los tuyos (<code>%left</code>, <code>%right</code> o <code>%nonassoc</code>, uno por nivel, de menor a mayor) y mira, para tres entradas, si el analizador las acepta y a qué <code>if</code> queda unido el <code>else</code>.</p><style>
+[id="04-lab-3"] .l43-e{font:500 .95rem var(--f-mono);padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);width:100%;min-width:0;box-sizing:border-box}
+[id="04-lab-3"] .l43-g{font:500 .85rem/1.5 var(--f-mono);width:100%;box-sizing:border-box;min-height:4rem;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);resize:vertical}
+[id="04-lab-3"] .l43-gram{margin:0;font:500 .85rem/1.5 var(--f-mono);background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:8px 10px;overflow-x:auto;white-space:pre}
+[id="04-lab-3"] .l43-chips{display:flex;flex-wrap:wrap;gap:6px}
+[id="04-lab-3"] .l43-chips button{font:600 .8rem var(--f-mono);padding:5px 9px}
+[id="04-lab-3"] .l43-tit{font:700 .72rem var(--f-display);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+[id="04-lab-3"] .l43-lienzo{overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px}
+[id="04-lab-3"] .l43-lienzo svg{display:block;margin:0 auto}
+[id="04-lab-3"] .l43-inf{margin:0;font:500 .8rem/1.5 var(--f-mono);background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:8px 10px;overflow-x:auto;white-space:pre-wrap}
+[id="04-lab-3"] table.l43-t{border-collapse:collapse;font:500 .8rem var(--f-mono);width:100%}
+[id="04-lab-3"] table.l43-t th,[id="04-lab-3"] table.l43-t td{border:1px solid var(--line);padding:3px 8px;text-align:left}
+[id="04-lab-3"] table.l43-t th{background:var(--paper)}
+[id="04-lab-3"] table.l43-t td.ok{color:var(--c-enl);font-weight:700}
+[id="04-lab-3"] table.l43-t td.no{color:var(--warm);font-weight:700}
+</style>
+<div class="l43-tit">La gramática del lenguaje de juguete (el if puede no tener else)</div>
+<pre class="l43-gram" id="l43-gr"></pre>
+<div class="l43-tit">Declaraciones de precedencia, de menor a mayor (una línea por nivel)</div>
+<textarea class="l43-g" id="l43-d" spellcheck="false" aria-label="Declaraciones de precedencia al estilo de bison"></textarea>
+<div class="l43-chips" id="l43-pc" aria-label="Declaraciones de ejemplo"></div>
+<label>Entrada
+  <input class="l43-e" id="l43-e" type="text" value="if c then if c then x else x" autocomplete="off" spellcheck="false" aria-label="Cadena de entrada">
+</label>
+<div class="l43-tit">El informe del generador</div>
+<pre class="l43-inf" id="l43-inf"></pre>
+<div class="l43-lienzo" id="l43-a"></div>
+<div class="readout texto" id="l43-out" aria-live="polite"><span></span></div>
+<div class="l43-tit">Qué hace esta declaración con tres entradas de prueba</div>
+<div id="l43-mt"></div>
+<p class="hint">Sin declaraciones, el generador avisa «1 conflicto desplazar-reducir» y desplaza (el else va al if más cercano). Prueba cada preajuste: con <code>then</code> por debajo de <code>else</code> el conflicto desaparece con el mismo resultado; con <code>else</code> por debajo, la regla corta gana siempre y el lenguaje deja de aceptar un else en cualquier parte; con el mismo nivel y <code>%nonassoc</code> el analizador rechaza el texto. Si declaras solo <code>else</code>, la regla no tiene precedencia (su último terminal, <code>then</code>, no la tiene) y el conflicto sigue.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>El <code>else</code> colgante en PLY, un yacc de Python</h3></div><p>PLY construye una tabla LALR(1), escribe un informe con los estados y obedece las declaraciones de precedencia. Usa el entorno de la práctica anterior, que ya instaló <code>ply</code>.</p><ol class="steps"><li><span>Guarda este programa como <code>else_ply.py</code>:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">import ply.lex as lex</span>
+<span class="ln">import ply.yacc as yacc</span>
+<span class="ln"></span>
+<span class="ln">tokens = ("IF", "C", "THEN", "ELSE", "X")</span>
+<span class="ln">t_IF, t_C, t_THEN, t_ELSE, t_X = "if", "c", "then", "else", "x"</span>
+<span class="ln">t_ignore = " "</span>
+<span class="ln"></span>
+<span class="ln">def t_error(t):</span>
+<span class="ln">    raise SystemExit("carácter inesperado")</span>
+<span class="ln"></span>
+<span class="ln">lex.lex()</span>
+<span class="ln"></span>
+<span class="ln"># Quita el comentario de la línea siguiente para declarar la precedencia:</span>
+<span class="ln"># precedence = (("nonassoc", "THEN"), ("nonassoc", "ELSE"))</span>
+<span class="ln"></span>
+<span class="ln">def p_si(p):</span>
+<span class="ln">    "s : IF C THEN s"</span>
+<span class="ln">    p[0] = ("if", p[4])</span>
+<span class="ln"></span>
+<span class="ln">def p_si_sino(p):</span>
+<span class="ln">    "s : IF C THEN s ELSE s"</span>
+<span class="ln">    p[0] = ("if-else", p[4], p[6])</span>
+<span class="ln"></span>
+<span class="ln">def p_x(p):</span>
+<span class="ln">    "s : X"</span>
+<span class="ln">    p[0] = "x"</span>
+<span class="ln"></span>
+<span class="ln">def p_error(p):</span>
+<span class="ln">    print("error de sintaxis")</span>
+<span class="ln"></span>
+<span class="ln">parser = yacc.yacc(debug=True, write_tables=False, outputdir=".")</span>
+<span class="ln">print(parser.parse("if c then if c then x else x"))</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 32 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="2" style="counter-reset:st 1"><li><span>Corre el programa y busca la palabra <code>conflict</code> en el archivo <code>parser.out</code>.</span></li></ol><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>entorno\Scripts\python else_ply.py</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>findstr conflict parser.out</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>entorno/bin/python else_ply.py</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>grep conflict parser.out</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps" start="3" style="counter-reset:st 2"><li><span>Quita el <code>#</code> de la línea <code>precedence</code>, borra <code>parser.out</code> y vuelve a correrlo.</span></li></ol><p><b>Qué observar:</b> la primera vez PLY avisa <code>WARNING: 1 shift/reduce conflict</code> y <code>parser.out</code> dice, en el estado 6, <code>! shift/reduce conflict for ELSE resolved as shift</code>, con las dos acciones: reducir con la regla 1 o desplazar y pasar al estado 7 (los números coinciden con los del capítulo). El resultado, <code>('if', ('if-else', 'x', 'x'))</code>, une el <code>else</code> al <code>if</code> de adentro. Con la precedencia declarada, el aviso desaparece y <code>parser.out</code> ya no contiene <code>conflict</code>: el mismo resultado, pero ahora por decisión del programador y no por la regla por defecto del generador.</p></div><div class="caso"><b>Un caso real</b><p>Un operador FTTH (fibra hasta el hogar, <i>fiber to the home</i>) de la región escribió un lenguaje pequeño de reglas para su sistema de aprovisionamiento. Con un generador LALR obtuvo una lista larga de conflictos desplazar-reducir. No los silenció uno por uno: leyó el informe, vio que casi todos salían de la falta de precedencia entre <code>y</code> y <code>o</code>, los resolvió con dos líneas de <code>%left</code> y reescribió un <code>si</code> sin <code>sino</code>. Quedó en cero conflictos, que es la única forma de que un conflicto nuevo se note.</p></div></section>
+<section><h2>Más allá de LR: GLR, PEG, combinadores de analizadores y tree-sitter</h2><div class="prose"><p>Estos métodos resuelven lo que LR deja abierto: qué hacer cuando la gramática <b>no es</b> LR(1).</p><ul><li><b>GLR</b> (<i>Generalized LR</i>, Tomita, 1985) usa la misma tabla, pero ante un conflicto <b>bifurca</b>: sigue las dos acciones con una pila compartida en forma de grafo y descarta las ramas que mueren. Si la frase es ambigua, entrega todos los árboles. Admite cualquier gramática libre de contexto, en tiempo cúbico en el peor caso y casi lineal con pocos conflictos. Bison lo ofrece con <code>%glr-parser</code>; es el recurso de C++, donde <code>a * b;</code> es una declaración o una multiplicación según lo que <code>a</code> sea.</li><li><b>PEG</b> (<i>Parsing Expression Grammar</i>, Ford, 2004) no es generativa sino una receta de reconocimiento: la <b>elección ordenada</b> (<code>/</code>) prueba la primera opción y solo si falla, la segunda. Por eso <b>no puede ser ambigua</b>, y el análisis <i>packrat</i>, con resultados guardados, es lineal. No admite recursión por la izquierda sin trucos, y el orden de las alternativas cambia el lenguaje. CPython la adoptó en la versión 3.9 (PEP 617, <i>Python Enhancement Proposal</i>, la propuesta de mejora que lo describe).</li><li>Los <b>combinadores de analizadores</b> (<i>parser combinators</i>), como <code>Parsec</code> en Haskell o <code>nom</code> en Rust, arman un analizador componiendo funciones: es descenso recursivo con una biblioteca, con sus mismos límites.</li><li><b>tree-sitter</b> (Max Brunsfeld) genera analizadores incrementales en C, de la familia LR con GLR para los conflictos. Al editar, reutiliza el árbol anterior y reanaliza solo lo cambiado, y se recupera de los errores para seguir dando un árbol. Por eso los editores lo usan para resaltar y navegar el código aunque no compile.</li></ul><div class="tbl"><table><thead><tr><th>Método</th><th>Cómo decide</th><th>Dónde se ve</th></tr></thead><tbody><tr><td>Descenso recursivo (y Pratt en ceibac)</td><td>Una función por regla</td><td><code>ceibac</code>, <code>gcc</code>, <code>clang</code>, Go</td></tr><tr><td>LALR(1)</td><td>Tabla de estados</td><td><code>yacc</code>, <code>bison</code>, PostgreSQL</td></tr><tr><td>GLR</td><td>Tabla con bifurcación</td><td><code>bison %glr-parser</code>, tree-sitter</td></tr><tr><td>PEG</td><td>Elección ordenada</td><td>CPython 3.9 y posteriores</td></tr><tr><td>Combinadores</td><td>Funciones que se componen</td><td><code>nom</code>, <code>Parsec</code></td></tr></tbody></table></div><p>ceibac eligió descenso recursivo y Pratt: un analizador a mano da mensajes que apuntan a la causa, deja que el análisis dependa del contexto y no suma una herramienta a la compilación. LALR es la respuesta cuando la gramática está <b>fija</b> y se quiere comprobar mecánicamente que no es ambigua.</p></div></section>
+<section><h2>Ejercicios</h2><div class="ejercicio" id="c4-ejr-1"><p class="enunciado-t"><b>Ejercicio 4.1</b> <span class="nivel" aria-label="Dificultad 1 de 3">★☆☆</span></p><p>Con la tabla SLR de la figura, analiza <code>id * id</code>. ¿Cuántos desplazamientos y reducciones hay?</p></div><details class="pista"><summary>Pista</summary><p>Un <code>id</code> desplaza al estado 5; con <code>*</code> en la entrada, el estado 5 reduce con la regla 6.</p></details><details class="solucion"><summary>Solución</summary><p>Son 9 pasos: 3 desplazamientos, 5 reducciones (<span class="math">F \to \mathtt{id}</span>, <span class="math">T \to F</span>, <span class="math">F \to \mathtt{id}</span>, <span class="math">T \to T * F</span>, <span class="math">E \to T</span>) y la aceptación. La pila pasa por <code>0</code>, <code>0 5 id</code>, <code>0 3 F</code>, <code>0 2 T</code>, <code>0 2 T 7 *</code>, <code>0 2 T 7 * 5 id</code>, <code>0 2 T 7 * 10 F</code>, <code>0 2 T</code>, <code>0 1 E</code>.</p></details><div class="ejercicio" id="c4-ejr-2"><p class="enunciado-t"><b>Ejercicio 4.2</b> <span class="nivel" aria-label="Dificultad 1 de 3">★☆☆</span></p><p>Calcula la cerradura de <span class="math">\{F \to ( \bullet E )\}</span>. ¿Qué estado de la figura sale?</p></div><details class="pista"><summary>Pista</summary><p>Después del punto hay una <span class="math">E</span>: agrega sus reglas y repite con el primer símbolo de cada ítem nuevo.</p></details><details class="solucion"><summary>Solución</summary><p>Se agregan <span class="math">E \to \bullet E + T</span> y <span class="math">E \to \bullet T</span>; después <span class="math">T \to \bullet T * F</span> y <span class="math">T \to \bullet F</span>; después <span class="math">F \to \bullet ( E )</span> y <span class="math">F \to \bullet \mathtt{id}</span>. Con el ítem inicial son 7: es el estado 4.</p></details><div class="ejercicio" id="c4-ejr-3"><p class="enunciado-t"><b>Ejercicio 4.3</b> <span class="nivel" aria-label="Dificultad 2 de 3">★★☆</span></p><p>Demuestra que «L = R» no es SLR(1): da el estado, los dos ítems, el terminal y el cálculo de FOLLOW. ¿Cómo lo resuelve LALR?</p></div><details class="pista"><summary>Pista</summary><p>Calcula <span class="math">\text{FOLLOW}(L)</span> y <span class="math">\text{FOLLOW}(R)</span> con <span class="math">L \to * R</span> y <span class="math">R \to L</span>.</p></details><details class="solucion"><summary>Solución</summary><p>De <span class="math">S \to L = R</span> sale <span class="math">= \in \text{FOLLOW}(L)</span>; de <span class="math">R \to L</span>, <span class="math">\text{FOLLOW}(R) \subseteq \text{FOLLOW}(L)</span>; de <span class="math">L \to * R</span>, <span class="math">\text{FOLLOW}(L) \subseteq \text{FOLLOW}(R)</span>. Entonces ambos valen <span class="math">\{\mathtt{fin}, =\}</span>. El estado 2 (una <span class="math">L</span> desde el inicial) tiene <span class="math">S \to L \bullet = R</span> y <span class="math">R \to L \bullet</span>: con <code>=</code>, desplazar o reducir con <span class="math">R \to L</span>. Con anticipos, el segundo ítem es <span class="math">[R \to L \bullet,\ \mathtt{fin}]</span> y la celda de <code>=</code> solo tiene el desplazamiento. LALR no funde el estado 2 con ningún otro.</p></details><div class="ejercicio" id="c4-ejr-4"><p class="enunciado-t"><b>Ejercicio 4.4</b> <span class="nivel" aria-label="Dificultad 2 de 3">★★☆</span></p><p>En la gramática ambigua <span class="math">E \to E + E \mid E * E \mid ( E ) \mid \mathtt{id}</span>, declara <code>+</code> por debajo de <code>*</code>, ambos <code>%left</code>, y analiza <code>id * id + id</code> y <code>id + id * id</code> en el laboratorio 2. Explica cada árbol con la regla de comparar precedencias. ¿Qué pasa sin declaraciones?</p></div><details class="pista"><summary>Pista</summary><p>Mira el estado con <span class="math">E \to E * E \bullet</span> y el terminal <code>+</code>: ¿qué nivel tiene la regla y cuál el terminal?</p></details><details class="solucion"><summary>Solución</summary><p><code>id * id + id</code>: en <span class="math">E \to E * E \bullet</span> con <code>+</code>, la regla tiene el nivel de <code>*</code>, mayor, y se reduce: <span class="math">(\mathtt{id} * \mathtt{id}) + \mathtt{id}</span>. <code>id + id * id</code>: en <span class="math">E \to E + E \bullet</span> con <code>*</code>, la regla es menor y se desplaza: <span class="math">\mathtt{id} + (\mathtt{id} * \mathtt{id})</span>. Sin declaraciones, el generador desplaza siempre y <code>id * id + id</code> se agrupa mal, como <span class="math">\mathtt{id} * (\mathtt{id} + \mathtt{id})</span>.</p></details><div class="ejercicio" id="c4-ejr-5"><p class="enunciado-t"><b>Ejercicio 4.5</b> <span class="nivel" aria-label="Dificultad 3 de 3">★★★</span></p><p>Analiza <span class="math">S \to A\,a \mid b\,A\,c \mid d\,c \mid b\,d\,a</span>, <span class="math">A \to d</span> con los cuatro métodos. ¿Cuántos estados LR(0) tiene? ¿Es SLR(1)? ¿LALR(1)? Señala los estados en conflicto y los anticipos que los resuelven.</p></div><details class="pista"><summary>Pista</summary><p>Calcula <span class="math">\text{FOLLOW}(A)</span> y busca los estados con <span class="math">A \to d \bullet</span> junto a otro ítem.</p></details><details class="solucion"><summary>Solución</summary><p>Tiene 11 estados LR(0) y <span class="math">\text{FOLLOW}(A) = \{a, c\}</span>. El estado tras leer <code>d</code> al inicio tiene <span class="math">S \to d \bullet c</span> y <span class="math">A \to d \bullet</span>: SLR desplaza y reduce con <code>c</code>. El estado tras <code>b d</code> tiene <span class="math">S \to b\,d \bullet a</span> y <span class="math">A \to d \bullet</span>: conflicto con <code>a</code>. No es SLR(1) (2 conflictos). En LALR (y LR(1), también de 11 estados) los anticipos de <span class="math">A \to d \bullet</span> son <span class="math">\{a\}</span> en el primero y <span class="math">\{c\}</span> en el segundo, distintos del terminal que se desplaza: sin conflictos, es LALR(1).</p></details><div class="ejercicio" id="c4-ejr-6"><p class="enunciado-t"><b>Ejercicio 4.6</b> <span class="nivel" aria-label="Dificultad 3 de 3">★★★</span></p><p>Sea <span class="math">S \to a\,A\,d \mid b\,B\,d \mid a\,B\,e \mid b\,A\,e</span>, <span class="math">A \to c</span>, <span class="math">B \to c</span>. Cambia la gramática, sin cambiar el lenguaje, para que sea LALR(1). ¿Qué se pierde?</p></div><details class="pista"><summary>Pista</summary><p><span class="math">A</span> y <span class="math">B</span> derivan lo mismo. ¿Hace falta distinguirlas?</p></details><details class="solucion"><summary>Solución</summary><p>El lenguaje es <span class="math">\{acd, bcd, ace, bce\}</span>. Unificar <span class="math">A</span> y <span class="math">B</span> en <span class="math">X \to c</span> da <span class="math">S \to a\,X\,d \mid b\,X\,d \mid a\,X\,e \mid b\,X\,e</span>, sin dos reglas que reduzcan el mismo <code>c</code>. Se pierde la distinción entre <span class="math">A</span> y <span class="math">B</span> en el árbol; si importa (acciones semánticas distintas), hay que usar LR(1) canónico o GLR, que conservan la gramática original.</p></details></section>
+<section><h2>La idea clave</h2><div class="prose"><p>Un analizador ascendente apila los tokens y reduce cuando lo de arriba es el lado derecho de una regla: construye el árbol de las hojas a la raíz y no tiene que adivinar. Un ítem LR(0) marca cuánto de una regla se ha visto; sus conjuntos forman un autómata finito que reconoce los prefijos viables, y el estado de la cima resume toda la pila. SLR reduce con FOLLOW, LR(1) con el anticipo exacto del contexto, y LALR funde los estados de LR(1) con el mismo núcleo para tener el tamaño de LR(0): nunca inventa un conflicto desplazar-reducir, pero puede inventar uno reducir-reducir. Un conflicto es un diagnóstico, casi siempre de ambigüedad, y se resuelve con la gramática, con la precedencia declarada o con otro método.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>¿Qué diferencia hay entre desplazar y reducir?</summary><p>Desplazar pasa el siguiente token a la pila; reducir reemplaza el lado derecho de una regla que está en la cima por su cabeza, y arma un nodo del árbol.</p></details><details><summary>¿Qué es un ítem LR(0) y qué representa un estado del autómata?</summary><p>Un ítem es una regla con un punto que marca cuánto se ha visto; un estado es el conjunto de ítems que siguen posibles con lo que hay en la pila.</p></details><details><summary>¿Cuántos estados tienen LR(0), LALR y LR(1) canónico para la gramática de expresiones?</summary><p>12, 12 y 22: LALR funde los estados de LR(1) con el mismo núcleo.</p></details><details><summary>¿Por qué LALR puede crear un reducir-reducir pero no un desplazar-reducir?</summary><p>Al fundir se unen los anticipos, que solo deciden dónde reducir; desplazar depende del núcleo, igual en todos los estados fundidos.</p></details><details><summary>¿Cómo se resuelve un desplazar-reducir con precedencia?</summary><p>Se compara la precedencia de la regla (la de su último terminal) con la del terminal que viene: mayor la regla, reducir; menor, desplazar; igual, decide la asociatividad.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es el algoritmo de Earley y en qué se diferencia de GLR y de CYK?<small>Pista: busca «Earley parser complexity».</small></li><li>¿Cómo hacen bison o menhir la recuperación de errores con el token especial <code>error</code>?<small>Pista: busca «bison error recovery error token».</small></li><li>¿Qué conserva un árbol de sintaxis concreta (<i>concrete syntax tree</i>, CST) que el árbol de sintaxis abstracta (<i>abstract syntax tree</i>, AST) descarta, y por qué lo necesitan los formateadores de código?<small>Pista: busca «concrete syntax tree vs abstract syntax tree formatter».</small></li><li>¿Qué es una gramática de operadores y el análisis de precedencia de operadores de Floyd, el predecesor de LR?<small>Pista: busca «operator precedence grammar Floyd 1963».</small></li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://mdaines.github.io/grammophone/" target="_blank" rel="noopener">Grammophone <small>herramienta en el navegador que analiza una gramática y construye sus conjuntos FIRST y FOLLOW y sus tablas LR(0), SLR(1), LALR(1) y LR(1), en inglés</small></a><a class="vid" href="https://github.com/dabeaz/ply" target="_blank" rel="noopener">PLY (Python Lex-Yacc) <small>el yacc de Python que usa la práctica, de David Beazley, en inglés</small></a><a class="vid" href="https://lark-parser.readthedocs.io/en/latest/" target="_blank" rel="noopener">Lark, una biblioteca de análisis para Python <small>LALR(1), Earley y CYK con la misma gramática, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/LALR_parser" target="_blank" rel="noopener">LALR parser en Wikipedia <small>la construcción y su relación con LR(1), en inglés</small></a><a class="vid" href="https://peps.python.org/pep-0617/" target="_blank" rel="noopener">PEP 617: nuevo analizador PEG para CPython <small>cómo y por qué Python reemplazó su analizador LL(1), en inglés</small></a><a class="vid" href="https://pdos.csail.mit.edu/~baford/packrat/popl04/peg-popl04.pdf" target="_blank" rel="noopener">Parsing Expression Grammars (Ford, 2004) <small>el artículo que define las PEG y el análisis <i>packrat</i>, en inglés</small></a><a class="vid" href="https://tree-sitter.github.io/tree-sitter/" target="_blank" rel="noopener">tree-sitter <small>la biblioteca de análisis incremental de los editores modernos, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="04-lab-1"]');
+  const q=s=>raiz.querySelector(s);
+  /* ===== Motor LR: gramáticas, FIRST/FOLLOW, autómata LR(0), LR(1), LALR, tablas, conflictos, análisis ===== */
+class ErrGram extends Error{}
+function parseGram(text){
+  const lines=text.split('\n').map(s=>s.replace(/#.*$/,'').trim()).filter(Boolean);
+  if(!lines.length)throw new ErrGram('La gramática está vacía: escribe al menos una regla, por ejemplo  E -> E + T | T');
+  const prods=[];const nts=new Set();const rawAlts=[];
+  for(const ln of lines){
+    const m=ln.match(/^(\S+)\s*(?:->|→|::=)\s*(.*)$/);
+    if(!m)throw new ErrGram('La línea «'+ln+'» no tiene flecha. Cada regla se escribe  A -> alternativa | alternativa');
+    nts.add(m[1]);
+    m[2].split('|').forEach(alt=>{
+      const r=alt.trim().split(/\s+/).filter(x=>x&&x!=='ε'&&x!=='eps');
+      rawAlts.push({l:m[1],r});
+    });
+  }
+  const start=rawAlts[0].l,aug=start+"'";
+  prods.push({l:aug,r:[start]});
+  rawAlts.forEach(a=>prods.push(a));
+  const ts=[],syms=[];
+  const vistoS=new Set();
+  prods.forEach(p=>{[p.l,...p.r].forEach(s=>{if(!vistoS.has(s)){vistoS.add(s);syms.push(s);}});});
+  prods.forEach(p=>p.r.forEach(s=>{if(!nts.has(s)&&s!==aug&&!ts.includes(s))ts.push(s);}));
+  nts.add(aug);
+  const byL={};prods.forEach((p,i)=>{(byL[p.l]=byL[p.l]||[]).push(i);});
+  const G={prods,nts,ts,syms,start,aug,byL};
+  calcFirstFollow(G);
+  return G;
+}
+const prodTxt=(G,p)=>G.prods[p].l+' → '+(G.prods[p].r.length?G.prods[p].r.join(' '):'ε');
+function itemTxt(G,p,d,la){
+  const r=G.prods[p].r.slice();r.splice(d,0,'•');
+  let s=G.prods[p].l+' → '+r.join(' ');
+  if(la)s+='  , '+[...la].join('/');
+  return s;
+}
+function calcFirstFollow(G){
+  const first={},nullable=new Set();
+  G.ts.forEach(t=>first[t]=new Set([t]));first['$']=new Set(['$']);
+  G.nts.forEach(n=>first[n]=new Set());
+  let ch=true;
+  while(ch){ch=false;
+    G.prods.forEach(p=>{
+      let todos=true;
+      for(const s of p.r){
+        first[s].forEach(x=>{if(!first[p.l].has(x)){first[p.l].add(x);ch=true;}});
+        if(!nullable.has(s)){todos=false;break;}
+      }
+      if(todos&&!nullable.has(p.l)){nullable.add(p.l);ch=true;}
+    });
+  }
+  const follow={};G.nts.forEach(n=>follow[n]=new Set());follow[G.aug].add('$');
+  ch=true;
+  while(ch){ch=false;
+    G.prods.forEach(p=>{
+      p.r.forEach((s,i)=>{
+        if(!G.nts.has(s))return;
+        let todos=true;
+        for(let j=i+1;j<p.r.length;j++){
+          first[p.r[j]].forEach(x=>{if(!follow[s].has(x)){follow[s].add(x);ch=true;}});
+          if(!nullable.has(p.r[j])){todos=false;break;}
+        }
+        if(todos)follow[p.l].forEach(x=>{if(!follow[s].has(x)){follow[s].add(x);ch=true;}});
+      });
+    });
+  }
+  G.first=first;G.nullable=nullable;G.follow=follow;
+}
+/* primeros de una secuencia seguida de un terminal */
+function firstSeq(G,seq,la){
+  const out=new Set();
+  for(const s of seq){G.first[s].forEach(x=>out.add(x));if(!G.nullable.has(s))return out;}
+  out.add(la);return out;
+}
+/* ---- LR(0) ---- */
+function cierre0(G,kernel){
+  const vis=new Set(),out=[];
+  const add=(p,d)=>{const k=p+','+d;if(!vis.has(k)){vis.add(k);out.push([p,d]);}};
+  kernel.forEach(i=>add(i[0],i[1]));
+  for(let i=0;i<out.length;i++){
+    const s=G.prods[out[i][0]].r[out[i][1]];
+    if(s!==undefined&&G.nts.has(s))G.byL[s].forEach(q=>add(q,0));
+  }
+  return out;
+}
+function automataLR0(G){
+  const claveK=k=>k.map(i=>i[0]+','+i[1]).sort().join(';');
+  const estados=[],idx=new Map();
+  const nuevo=k=>{const c=claveK(k);if(idx.has(c))return idx.get(c);const n=estados.length;if(n>=120)throw new ErrGram('Esta gramática produce más de 120 estados: usa una más pequeña');idx.set(c,n);estados.push({kernel:k,items:cierre0(G,k).map(i=>({p:i[0],d:i[1],la:null})),trans:{}});return n;};
+  nuevo([[0,0]]);
+  for(let i=0;i<estados.length;i++){
+    const E=estados[i];
+    for(const s of G.syms){
+      const mov=E.items.filter(it=>G.prods[it.p].r[it.d]===s).map(it=>[it.p,it.d+1]);
+      if(mov.length)E.trans[s]=nuevo(mov);
+    }
+  }
+  estados.forEach(E=>{E.nk=E.kernel.length;});
+  return {estados,tipo:'LR(0)'};
+}
+/* ---- LR(1) canónico: cada estado es un conjunto de ítems con un terminal de anticipación ---- */
+function cierre1(G,kernel){
+  const vis=new Set(),out=[];
+  const add=(p,d,la)=>{const k=p+','+d+','+la;if(!vis.has(k)){vis.add(k);out.push([p,d,la]);}};
+  kernel.forEach(i=>add(i[0],i[1],i[2]));
+  for(let i=0;i<out.length;i++){
+    const [p,d,la]=out[i],s=G.prods[p].r[d];
+    if(s!==undefined&&G.nts.has(s)){
+      const fs=firstSeq(G,G.prods[p].r.slice(d+1),la);
+      G.byL[s].forEach(q=>fs.forEach(f=>add(q,0,f)));
+    }
+  }
+  return out;
+}
+function agrupar(its){ /* [[p,d,la]] -> [{p,d,la:Set}] conservando el orden de aparición */
+  const m=new Map(),out=[];
+  its.forEach(([p,d,la])=>{const k=p+','+d;if(!m.has(k)){const o={p,d,la:new Set()};m.set(k,o);out.push(o);}m.get(k).la.add(la);});
+  return out;
+}
+function automataLR1(G){
+  const clave=k=>k.map(i=>i.join(',')).sort().join(';');
+  const estados=[],idx=new Map();
+  const nuevo=k=>{const c=clave(k);if(idx.has(c))return idx.get(c);const n=estados.length;if(n>=120)throw new ErrGram('Esta gramática produce más de 120 estados: usa una más pequeña');idx.set(c,n);estados.push({kernel:k,items:agrupar(cierre1(G,k)),trans:{}});return n;};
+  nuevo([[0,0,'$']]);
+  for(let i=0;i<estados.length;i++){
+    const E=estados[i];
+    for(const s of G.syms){
+      const mov=[];
+      cierre1(G,E.kernel).forEach(([p,d,la])=>{if(G.prods[p].r[d]===s)mov.push([p,d+1,la]);});
+      if(mov.length)E.trans[s]=nuevo(mov);
+    }
+  }
+  estados.forEach(E=>{E.nk=agrupar(E.kernel).length;});
+  return {estados,tipo:'LR(1)'};
+}
+/* ---- LALR: el autómata LR(0) con la unión de los anticipos de los estados LR(1) que comparten núcleo ---- */
+function automataLALR(G,a0,a1){
+  a0=a0||automataLR0(G);a1=a1||automataLR1(G);
+  const claveN=k=>k.map(i=>i[0]+','+i[1]).sort().join(';');
+  const mapa=new Map();a0.estados.forEach((E,i)=>mapa.set(claveN(E.kernel),i));
+  const estados=a0.estados.map(E=>({kernel:E.kernel,nk:E.nk,trans:E.trans,items:E.items.map(it=>({p:it.p,d:it.d,la:new Set()}))}));
+  const origen=a1.estados.map(E=>mapa.get(claveN(agrupar(E.kernel).map(i=>[i.p,i.d]))));
+  a1.estados.forEach((E,j)=>{
+    const L=estados[origen[j]];
+    E.items.forEach(it=>{const t=L.items.find(x=>x.p===it.p&&x.d===it.d);it.la.forEach(x=>t.la.add(x));});
+  });
+  return {estados,tipo:'LALR',origen};
+}
+/* ---- tablas ---- */
+/* prec: {tokens:{t:{n,a}}, reglas:{p:{n,a}}} ; n = nivel (más alto ata más), a = 'izq'|'der'|'no' */
+function precRegla(G,p,prec){
+  if(!prec)return null;
+  if(prec.reglas&&prec.reglas[p])return prec.reglas[p];
+  const r=G.prods[p].r;
+  for(let i=r.length-1;i>=0;i--)if(!G.nts.has(r[i])){return prec.tokens&&prec.tokens[r[i]]||null;}
+  return null;
+}
+function tabla(G,A,modo,prec){
+  /* modo: 'LR(0)' | 'SLR' | 'LALR' | 'LR(1)' */
+  const T=A.estados.map(()=>({}));const conflictos=[],resueltos=[];
+  const add=(i,t,ac)=>{(T[i][t]=T[i][t]||[]);if(!T[i][t].some(x=>x.t===ac.t&&x.n===ac.n))T[i][t].push(ac);};
+  A.estados.forEach((E,i)=>{
+    E.items.forEach(it=>{
+      const s=G.prods[it.p].r[it.d];
+      if(s!==undefined){if(!G.nts.has(s))add(i,s,{t:'d',n:E.trans[s]});return;}
+      if(it.p===0){add(i,'$',{t:'acc'});return;}
+      let la;
+      if(modo==='LR(0)')la=[...G.ts,'$'];
+      else if(modo==='SLR')la=[...G.follow[G.prods[it.p].l]];
+      else la=[...it.la];
+      la.forEach(t=>add(i,t,{t:'r',n:it.p}));
+    });
+  });
+  const goto=A.estados.map(E=>{const g={};for(const s in E.trans)if(G.nts.has(s))g[s]=E.trans[s];return g;});
+  T.forEach((fila,i)=>{
+    for(const t in fila){
+      let acs=fila[t];
+      if(acs.length<2)continue;
+      const original=acs.slice();
+      const d=acs.find(a=>a.t==='d'),rs=acs.filter(a=>a.t==='r');
+      let kind=d?'dr':'rr';
+      if(d&&rs.length===1&&prec){
+        const pr=precRegla(G,rs[0].n,prec),pt=prec.tokens&&prec.tokens[t];
+        if(pr&&pt){
+          let dec;
+          if(pr.n>pt.n)dec='r';else if(pr.n<pt.n)dec='d';else dec=pt.a==='izq'?'r':pt.a==='der'?'d':'e';
+          const porque=dec==='r'?`la regla «${prodTxt(G,rs[0].n)}» ata más que «${t}»`:dec==='d'?`«${t}» ata más que la regla «${prodTxt(G,rs[0].n)}»`:dec==='e'?`mismo nivel y «${t}» es no asociativo: error de sintaxis`:'';
+          const porque2=(pr.n===pt.n&&dec!=='e')?`mismo nivel y «${t}» asocia a la ${pt.a==='izq'?'izquierda':'derecha'}`:porque;
+          if(dec==='e')fila[t]=[{t:'e'}];else fila[t]=[dec==='r'?rs[0]:d];
+          resueltos.push({estado:i,tok:t,kind,por:porque2,gana:dec});
+          continue;
+        }
+      }
+      /* sin resolver: bison elige desplazar, o la regla que aparece primero */
+      const gana=d?d:rs.slice().sort((a,b)=>a.n-b.n)[0];
+      conflictos.push({estado:i,tok:t,kind:d&&rs.length?(rs.length>1?'dr+rr':'dr'):'rr',acciones:original,defecto:gana});
+      fila[t]=[gana];
+    }
+  });
+  return {T,goto,conflictos,resueltos,modo,A};
+}
+const accTxt=(G,a)=>a.t==='d'?'d'+a.n:a.t==='r'?'r'+a.n:a.t==='acc'?'acc':'error';
+const accLarga=(G,a)=>a.t==='d'?'desplazar y pasar al estado '+a.n:a.t==='r'?'reducir con '+prodTxt(G,a.n):a.t==='acc'?'aceptar':'error';
+/* ---- tokenizar ---- */
+function tokenizar(G,texto){
+  const orden=G.ts.slice().sort((a,b)=>b.length-a.length);const out=[];
+  texto.trim().split(/\s+/).filter(Boolean).forEach(ch=>{
+    if(G.ts.includes(ch)){out.push(ch);return;}
+    let i=0;
+    while(i<ch.length){
+      const m=orden.find(t=>ch.startsWith(t,i));
+      if(!m)throw new ErrGram('«'+ch.slice(i)+'» no es un terminal de la gramática (los terminales son: '+G.ts.join(' ')+')');
+      out.push(m);i+=m.length;
+    }
+  });
+  return out;
+}
+/* ---- el análisis, con una instantánea por paso ---- */
+function analizarLR(G,TB,toks){
+  const entrada=[...toks,'$'];let ip=0;
+  const pila=[{st:0,sim:null,arbol:null}];const pasos=[];
+  const snap=(ac,txt,extra)=>pasos.push(Object.assign({pila:pila.map(x=>({st:x.st,sim:x.sim,arbol:x.arbol})),ip,ac,txt},extra||{}));
+  let n=0;
+  for(;;){
+    if(++n>2000)throw new ErrGram('El análisis no termina (más de 2000 pasos)');
+    const st=pila[pila.length-1].st,t=entrada[ip];
+    const as=TB.T[st][t];
+    if(!as||as[0].t==='e'){
+      const esp=Object.keys(TB.T[st]).filter(x=>TB.T[st][x][0].t!=='e');
+      snap('error',as?`En el estado ${st} con «${t==='$'?'$':t}» el programa declaró un error (precedencia no asociativa).`:`Error de sintaxis: en el estado ${st} no hay acción con «${t==='$'?'el fin de la entrada':t}». Se esperaba: ${esp.length?esp.map(x=>x==='$'?'el fin':x).join(', '):'nada'}.`,{error:true});
+      return {pasos,ok:false};
+    }
+    const a=as[0];
+    if(a.t==='d'){
+      snap('d',`desplazar «${t}» y pasar al estado ${a.n}`,{leer:ip});
+      pila.push({st:a.n,sim:t,arbol:{s:t,h:[]}});ip++;
+    }else if(a.t==='r'){
+      const P=G.prods[a.n],k=P.r.length;
+      snap('r',`reducir con ${prodTxt(G,a.n)}`,{prod:a.n,sacar:k});
+      const hijos=k?pila.splice(pila.length-k,k).map(x=>x.arbol):[];
+      const e2=pila[pila.length-1].st,g=TB.goto[e2][P.l];
+      if(g===undefined){snap('error','Tabla goto incompleta',{error:true});return {pasos,ok:false};}
+      pila.push({st:g,sim:P.l,arbol:{s:P.l,h:hijos,p:a.n}});
+    }else{
+      snap('acc','aceptar: la entrada es una frase de la gramática',{});
+      return {pasos,ok:true,arbol:pila[pila.length-1].arbol};
+    }
+  }
+}
+
+/* ===== Utilidades de interfaz: escape, árbol de análisis en SVG, gramáticas de ejemplo ===== */
+const ESC=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const GRAMS={
+  expr:{n:'Expresiones (E, T, F)',g:'E -> E + T | T\nT -> T * F | F\nF -> ( E ) | id',ej:['id + id * id','( id + id ) * id','id * ( id + id ) * id','id + * id']},
+  lr:{n:'L = R (punteros)',g:'S -> L = R | R\nL -> * R | id\nR -> L',ej:['* id = id','id = * id','id','id = id = id']},
+  rr:{n:'A y B con c',g:'S -> a A d | b B d | a B e | b A e\nA -> c\nB -> c',ej:['a c d','b c d','a c e','b c e']},
+  amb:{n:'E + E y E * E (ambigua)',g:'E -> E + E | E * E | ( E ) | id',ej:['id + id * id','id * id + id','id + id + id','( id + id ) * id']},
+  sel:{n:'if sin else (ambigua)',g:'S -> if c then S | if c then S else S | x',ej:['if c then x','if c then x else x','if c then if c then x else x']}
+};
+/* dibuja un bosque de árboles de análisis; marca(n) devuelve true si el nodo se resalta */
+function svgArbol(raices,aria,marca){
+  const CWm=7.2,GX=10,GY=42;
+  const copia=n=>({s:n.s,p:n.p,h:n.h.map(copia),ref:n});
+  const R=raices.map(copia);
+  R.forEach(function eps(n){if(n.p!==undefined&&!n.h.length)n.h=[{s:'ε',h:[],ref:{}}];n.h.forEach(eps);});
+  const ancho=n=>Math.max(30,n.s.length*CWm+14);
+  function lay(n){n._w=ancho(n);n.h.forEach(lay);const t=n.h.reduce((s,c)=>s+c._sub,0)+GX*Math.max(0,n.h.length-1);n._t=t;n._sub=Math.max(n._w,t);}
+  const todos=[];let alto=0;
+  function pos(n,x,y){n._cx=x+n._sub/2;n._y=y;alto=Math.max(alto,y);todos.push(n);let cx=x+(n._sub-n._t)/2;n.h.forEach(c=>{pos(c,cx,y+GY);cx+=c._sub+GX;});}
+  let x=10;R.forEach(r=>{lay(r);pos(r,x,10);x+=r._sub+24;});
+  const W=Math.max(40,x-14),H=alto+44;
+  let o=`<svg viewBox="0 0 ${W.toFixed(0)} ${H.toFixed(0)}" style="width:${W.toFixed(0)}px;max-width:none;height:auto" role="img" aria-label="${ESC(aria)}">`;
+  todos.forEach(n=>n.h.forEach(c=>{o+=`<path d="M${n._cx.toFixed(1)} ${n._y+26}L${c._cx.toFixed(1)} ${c._y}" style="stroke:var(--muted);stroke-width:1.3;fill:none"/>`;}));
+  todos.forEach(n=>{
+    const term=!n.h.length&&n.p===undefined;
+    const hi=marca&&marca(n.ref);
+    const f=term?'var(--c-enl-s)':'var(--c-red-s)',b=term?'var(--c-enl)':'var(--c-red)';
+    o+=`<rect x="${(n._cx-n._w/2).toFixed(1)}" y="${n._y}" width="${n._w.toFixed(1)}" height="26" rx="7" style="fill:${f};stroke:${hi?'var(--accent)':b};stroke-width:${hi?3:1.5}"/>`;
+    o+=`<text x="${n._cx.toFixed(1)}" y="${n._y+17}" text-anchor="middle" style="font:600 12px var(--f-mono);fill:var(--ink)">${ESC(n.s)}</text>`;
+  });
+  return o+'</svg>';
+}
+
+  let sel=null;
+  const sp=q('#l41-pre');Object.keys(GRAMS).forEach(k=>{const o=document.createElement('option');o.value=k;o.textContent=GRAMS[k].n;sp.appendChild(o);});
+  const LH=15,CWm=6.6;
+  function dibujar(G,A,sel){
+    const E=A.estados,n=E.length;
+    const prof=new Array(n).fill(-1);prof[0]=0;const cola=[0];
+    while(cola.length){const i=cola.shift();Object.values(E[i].trans).forEach(j=>{if(prof[j]<0){prof[j]=prof[i]+1;cola.push(j);}});}
+    const cajas=E.map((s,i)=>{
+      const lin=s.items.map(it=>itemTxt(G,it.p,it.d,it.la));
+      const w=Math.max(70,Math.max(...lin.map(l=>l.length))*CWm+18);
+      return {i,lin,w,h:28+lin.length*LH,fin:s.items.some(it=>it.d===G.prods[it.p].r.length)};
+    });
+    const maxP=Math.max(...prof);const colX=[],colW=[];
+    for(let d=0;d<=maxP;d++){colW[d]=Math.max(...cajas.filter(c=>prof[c.i]===d).map(c=>c.w));}
+    let x=12;for(let d=0;d<=maxP;d++){colX[d]=x;x+=colW[d]+96;}
+    const y0=new Array(maxP+1).fill(24);let H=0;
+    cajas.forEach(c=>{c.x=colX[prof[c.i]];c.y=y0[prof[c.i]];y0[prof[c.i]]+=c.h+18;H=Math.max(H,y0[prof[c.i]]);});
+    const W=x-96+24;
+    /* aristas: puntos de salida repartidos por la caja */
+    const sal={},ent={};
+    E.forEach((s,i)=>{Object.keys(s.trans).forEach((sym,k)=>{(sal[i]=sal[i]||[]).push(sym);const j=s.trans[sym];(ent[j]=ent[j]||[]).push([i,sym]);});});
+    let o=`<svg viewBox="0 0 ${W.toFixed(0)} ${H.toFixed(0)}" style="width:${W.toFixed(0)}px;max-width:none;height:auto" role="img" aria-label="Autómata ${ESC(A.tipo)} de la gramática, con ${n} estados">`;
+    o+='<defs><marker id="l41-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker><marker id="l41-fa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker></defs>';
+    let etiquetas='';
+    E.forEach((s,i)=>{
+      Object.keys(s.trans).forEach(sym=>{
+        const j=s.trans[sym],A1=cajas[i],B1=cajas[j];
+        const k=sal[i].indexOf(sym),kk=ent[j].findIndex(e=>e[0]===i&&e[1]===sym);
+        const resalta=sel!==null&&(i===sel||j===sel);
+        const op=sel===null||resalta?1:.22;
+        let d,mx,my;
+        if(i===j){
+          const x1=A1.x+A1.w-14,y1=A1.y;
+          d=`M${x1} ${y1}C${x1+10} ${y1-26},${x1-40} ${y1-26},${x1-30} ${y1}`;mx=x1-15;my=y1-24;
+        }else{
+          const y1=A1.y+Math.min(A1.h-6,20+k*14),y2=B1.y+Math.min(B1.h-6,20+kk*14);
+          const x1=A1.x+A1.w,x2=B1.x;
+          if(x2>x1){d=`M${x1} ${y1}C${x1+45} ${y1},${x2-45} ${y2},${x2} ${y2}`;mx=(x1+x2)/2;my=(y1+y2)/2;}
+          else{d=`M${x1} ${y1}C${x1+60} ${y1-30},${x2-60} ${y2-30},${x2} ${y2}`;mx=(x1+x2)/2;my=Math.min(y1,y2)-24;}
+        }
+        o+=`<path d="${d}" style="fill:none;stroke:${resalta?'var(--accent)':'var(--muted)'};stroke-width:${resalta?2:1.2};opacity:${op}" marker-end="url(#${resalta?'l41-fa':'l41-fl'})"/>`;
+        etiquetas+=`<text x="${mx.toFixed(1)}" y="${(my+4).toFixed(1)}" text-anchor="middle" style="font:700 11px var(--f-mono);fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;opacity:${op}">${ESC(sym)}</text>`;
+      });
+    });
+    o+=etiquetas;
+    cajas.forEach(c=>{
+      const s=E[c.i],on=sel===c.i;
+      o+=`<g data-e="${c.i}" style="cursor:pointer" tabindex="0" role="button" aria-label="Estado ${c.i}"><rect x="${c.x}" y="${c.y}" width="${c.w.toFixed(1)}" height="${c.h}" rx="7" style="fill:${c.fin?'var(--c-enl-s)':'var(--card)'};stroke:${on?'var(--accent)':c.fin?'var(--c-enl)':'var(--muted)'};stroke-width:${on?3:1.5}"/>`;
+      o+=`<text x="${c.x+8}" y="${c.y+16}" style="font:700 12px var(--f-display);fill:var(--c-red)">I${c.i}</text>`;
+      c.lin.forEach((l,j)=>{o+=`<text x="${c.x+8}" y="${c.y+31+j*LH}" style="font:${j<s.nk?700:500} 11px var(--f-mono);fill:${j<s.nk?'var(--ink)':'var(--muted)'}">${ESC(l)}</text>`;});
+      o+='</g>';
+    });
+    return o+'</svg>';
+  }
+  function pintar(){
+    const sal=q('#l41-out span');
+    let G;
+    try{G=parseGram(q('#l41-g').value);}catch(e){if(!(e instanceof ErrGram))throw e;q('#l41-v').innerHTML='';q('#l41-n').innerHTML='';sal.innerHTML=`<b class="warn">${ESC(e.message)}</b>`;return;}
+    let a0,a1,al;
+    try{a0=automataLR0(G);al=automataLALR(G,a0,a1=automataLR1(G));}catch(e){if(!(e instanceof ErrGram))throw e;q('#l41-v').innerHTML='';q('#l41-n').innerHTML='';sal.innerHTML=`<b class="warn">${ESC(e.message)}</b>`;return;}
+    const modo=q('#l41-m').value,A=modo==='LR(0)'?a0:modo==='LALR'?al:a1;
+    if(sel!==null&&sel>=A.estados.length)sel=null;
+    q('#l41-n').innerHTML=[['LR(0)',a0],['LALR',al],['LR(1)',a1]].map(([m,a])=>`<span class="${m===modo?'on':''}">${m}: ${a.estados.length} estados</span>`).join('');
+    q('#l41-v').innerHTML=dibujar(G,A,sel);
+    q('#l41-v').querySelectorAll('g[data-e]').forEach(g=>{
+      const go=()=>{const i=Number(g.dataset.e);sel=sel===i?null:i;pintar();};
+      g.addEventListener('click',go);g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go();}});
+    });
+    const nt=Object.values(A.estados).reduce((s,e)=>s+Object.keys(e.trans).length,0);
+    const comp=A.estados.filter(e=>e.items.some(it=>it.d===G.prods[it.p].r.length)).length;
+    let m=`El autómata <b>${A.tipo}</b> tiene <b>${A.estados.length}</b> estados y ${nt} transiciones; ${comp} tienen algún ítem completo (ahí se reduce).`;
+    if(A.estados.length!==a0.estados.length)m+=` El LR(0) de la misma gramática tiene ${a0.estados.length}: el LR(1) canónico duplica estados que tienen el mismo núcleo pero distintos anticipos.`;
+    else if(modo==='LALR')m+=` LALR conserva los ${a0.estados.length} estados de LR(0) y les agrega anticipos; LR(1) canónico tiene ${a1.estados.length}.`;
+    if(sel!==null){
+      const E=A.estados[sel],ent=[];A.estados.forEach((s,i)=>Object.keys(s.trans).forEach(sym=>{if(s.trans[sym]===sel)ent.push(`I${i} con ${sym}`);}));
+      const sale=Object.keys(E.trans).map(sym=>`${sym} → I${E.trans[sym]}`);
+      m+=` <b>I${sel}</b>: núcleo de ${E.nk} ítem${E.nk===1?'':'s'}; entra desde ${ent.length?ent.join(', '):'el inicio'}; sale con ${sale.length?sale.join(', '):'nada (solo reduce o acepta)'}.`;
+    }
+    sal.innerHTML=m;
+  }
+  sp.addEventListener('change',()=>{q('#l41-g').value=GRAMS[sp.value].g;sel=null;pintar();});
+  q('#l41-g').addEventListener('input',()=>{sel=null;pintar();});
+  q('#l41-m').addEventListener('change',()=>{sel=null;pintar();});
+  q('#l41-g').value=GRAMS.expr.g;pintar();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="04-lab-2"]');
+  const q=s=>raiz.querySelector(s);
+  /* ===== Motor LR: gramáticas, FIRST/FOLLOW, autómata LR(0), LR(1), LALR, tablas, conflictos, análisis ===== */
+class ErrGram extends Error{}
+function parseGram(text){
+  const lines=text.split('\n').map(s=>s.replace(/#.*$/,'').trim()).filter(Boolean);
+  if(!lines.length)throw new ErrGram('La gramática está vacía: escribe al menos una regla, por ejemplo  E -> E + T | T');
+  const prods=[];const nts=new Set();const rawAlts=[];
+  for(const ln of lines){
+    const m=ln.match(/^(\S+)\s*(?:->|→|::=)\s*(.*)$/);
+    if(!m)throw new ErrGram('La línea «'+ln+'» no tiene flecha. Cada regla se escribe  A -> alternativa | alternativa');
+    nts.add(m[1]);
+    m[2].split('|').forEach(alt=>{
+      const r=alt.trim().split(/\s+/).filter(x=>x&&x!=='ε'&&x!=='eps');
+      rawAlts.push({l:m[1],r});
+    });
+  }
+  const start=rawAlts[0].l,aug=start+"'";
+  prods.push({l:aug,r:[start]});
+  rawAlts.forEach(a=>prods.push(a));
+  const ts=[],syms=[];
+  const vistoS=new Set();
+  prods.forEach(p=>{[p.l,...p.r].forEach(s=>{if(!vistoS.has(s)){vistoS.add(s);syms.push(s);}});});
+  prods.forEach(p=>p.r.forEach(s=>{if(!nts.has(s)&&s!==aug&&!ts.includes(s))ts.push(s);}));
+  nts.add(aug);
+  const byL={};prods.forEach((p,i)=>{(byL[p.l]=byL[p.l]||[]).push(i);});
+  const G={prods,nts,ts,syms,start,aug,byL};
+  calcFirstFollow(G);
+  return G;
+}
+const prodTxt=(G,p)=>G.prods[p].l+' → '+(G.prods[p].r.length?G.prods[p].r.join(' '):'ε');
+function itemTxt(G,p,d,la){
+  const r=G.prods[p].r.slice();r.splice(d,0,'•');
+  let s=G.prods[p].l+' → '+r.join(' ');
+  if(la)s+='  , '+[...la].join('/');
+  return s;
+}
+function calcFirstFollow(G){
+  const first={},nullable=new Set();
+  G.ts.forEach(t=>first[t]=new Set([t]));first['$']=new Set(['$']);
+  G.nts.forEach(n=>first[n]=new Set());
+  let ch=true;
+  while(ch){ch=false;
+    G.prods.forEach(p=>{
+      let todos=true;
+      for(const s of p.r){
+        first[s].forEach(x=>{if(!first[p.l].has(x)){first[p.l].add(x);ch=true;}});
+        if(!nullable.has(s)){todos=false;break;}
+      }
+      if(todos&&!nullable.has(p.l)){nullable.add(p.l);ch=true;}
+    });
+  }
+  const follow={};G.nts.forEach(n=>follow[n]=new Set());follow[G.aug].add('$');
+  ch=true;
+  while(ch){ch=false;
+    G.prods.forEach(p=>{
+      p.r.forEach((s,i)=>{
+        if(!G.nts.has(s))return;
+        let todos=true;
+        for(let j=i+1;j<p.r.length;j++){
+          first[p.r[j]].forEach(x=>{if(!follow[s].has(x)){follow[s].add(x);ch=true;}});
+          if(!nullable.has(p.r[j])){todos=false;break;}
+        }
+        if(todos)follow[p.l].forEach(x=>{if(!follow[s].has(x)){follow[s].add(x);ch=true;}});
+      });
+    });
+  }
+  G.first=first;G.nullable=nullable;G.follow=follow;
+}
+/* primeros de una secuencia seguida de un terminal */
+function firstSeq(G,seq,la){
+  const out=new Set();
+  for(const s of seq){G.first[s].forEach(x=>out.add(x));if(!G.nullable.has(s))return out;}
+  out.add(la);return out;
+}
+/* ---- LR(0) ---- */
+function cierre0(G,kernel){
+  const vis=new Set(),out=[];
+  const add=(p,d)=>{const k=p+','+d;if(!vis.has(k)){vis.add(k);out.push([p,d]);}};
+  kernel.forEach(i=>add(i[0],i[1]));
+  for(let i=0;i<out.length;i++){
+    const s=G.prods[out[i][0]].r[out[i][1]];
+    if(s!==undefined&&G.nts.has(s))G.byL[s].forEach(q=>add(q,0));
+  }
+  return out;
+}
+function automataLR0(G){
+  const claveK=k=>k.map(i=>i[0]+','+i[1]).sort().join(';');
+  const estados=[],idx=new Map();
+  const nuevo=k=>{const c=claveK(k);if(idx.has(c))return idx.get(c);const n=estados.length;if(n>=120)throw new ErrGram('Esta gramática produce más de 120 estados: usa una más pequeña');idx.set(c,n);estados.push({kernel:k,items:cierre0(G,k).map(i=>({p:i[0],d:i[1],la:null})),trans:{}});return n;};
+  nuevo([[0,0]]);
+  for(let i=0;i<estados.length;i++){
+    const E=estados[i];
+    for(const s of G.syms){
+      const mov=E.items.filter(it=>G.prods[it.p].r[it.d]===s).map(it=>[it.p,it.d+1]);
+      if(mov.length)E.trans[s]=nuevo(mov);
+    }
+  }
+  estados.forEach(E=>{E.nk=E.kernel.length;});
+  return {estados,tipo:'LR(0)'};
+}
+/* ---- LR(1) canónico: cada estado es un conjunto de ítems con un terminal de anticipación ---- */
+function cierre1(G,kernel){
+  const vis=new Set(),out=[];
+  const add=(p,d,la)=>{const k=p+','+d+','+la;if(!vis.has(k)){vis.add(k);out.push([p,d,la]);}};
+  kernel.forEach(i=>add(i[0],i[1],i[2]));
+  for(let i=0;i<out.length;i++){
+    const [p,d,la]=out[i],s=G.prods[p].r[d];
+    if(s!==undefined&&G.nts.has(s)){
+      const fs=firstSeq(G,G.prods[p].r.slice(d+1),la);
+      G.byL[s].forEach(q=>fs.forEach(f=>add(q,0,f)));
+    }
+  }
+  return out;
+}
+function agrupar(its){ /* [[p,d,la]] -> [{p,d,la:Set}] conservando el orden de aparición */
+  const m=new Map(),out=[];
+  its.forEach(([p,d,la])=>{const k=p+','+d;if(!m.has(k)){const o={p,d,la:new Set()};m.set(k,o);out.push(o);}m.get(k).la.add(la);});
+  return out;
+}
+function automataLR1(G){
+  const clave=k=>k.map(i=>i.join(',')).sort().join(';');
+  const estados=[],idx=new Map();
+  const nuevo=k=>{const c=clave(k);if(idx.has(c))return idx.get(c);const n=estados.length;if(n>=120)throw new ErrGram('Esta gramática produce más de 120 estados: usa una más pequeña');idx.set(c,n);estados.push({kernel:k,items:agrupar(cierre1(G,k)),trans:{}});return n;};
+  nuevo([[0,0,'$']]);
+  for(let i=0;i<estados.length;i++){
+    const E=estados[i];
+    for(const s of G.syms){
+      const mov=[];
+      cierre1(G,E.kernel).forEach(([p,d,la])=>{if(G.prods[p].r[d]===s)mov.push([p,d+1,la]);});
+      if(mov.length)E.trans[s]=nuevo(mov);
+    }
+  }
+  estados.forEach(E=>{E.nk=agrupar(E.kernel).length;});
+  return {estados,tipo:'LR(1)'};
+}
+/* ---- LALR: el autómata LR(0) con la unión de los anticipos de los estados LR(1) que comparten núcleo ---- */
+function automataLALR(G,a0,a1){
+  a0=a0||automataLR0(G);a1=a1||automataLR1(G);
+  const claveN=k=>k.map(i=>i[0]+','+i[1]).sort().join(';');
+  const mapa=new Map();a0.estados.forEach((E,i)=>mapa.set(claveN(E.kernel),i));
+  const estados=a0.estados.map(E=>({kernel:E.kernel,nk:E.nk,trans:E.trans,items:E.items.map(it=>({p:it.p,d:it.d,la:new Set()}))}));
+  const origen=a1.estados.map(E=>mapa.get(claveN(agrupar(E.kernel).map(i=>[i.p,i.d]))));
+  a1.estados.forEach((E,j)=>{
+    const L=estados[origen[j]];
+    E.items.forEach(it=>{const t=L.items.find(x=>x.p===it.p&&x.d===it.d);it.la.forEach(x=>t.la.add(x));});
+  });
+  return {estados,tipo:'LALR',origen};
+}
+/* ---- tablas ---- */
+/* prec: {tokens:{t:{n,a}}, reglas:{p:{n,a}}} ; n = nivel (más alto ata más), a = 'izq'|'der'|'no' */
+function precRegla(G,p,prec){
+  if(!prec)return null;
+  if(prec.reglas&&prec.reglas[p])return prec.reglas[p];
+  const r=G.prods[p].r;
+  for(let i=r.length-1;i>=0;i--)if(!G.nts.has(r[i])){return prec.tokens&&prec.tokens[r[i]]||null;}
+  return null;
+}
+function tabla(G,A,modo,prec){
+  /* modo: 'LR(0)' | 'SLR' | 'LALR' | 'LR(1)' */
+  const T=A.estados.map(()=>({}));const conflictos=[],resueltos=[];
+  const add=(i,t,ac)=>{(T[i][t]=T[i][t]||[]);if(!T[i][t].some(x=>x.t===ac.t&&x.n===ac.n))T[i][t].push(ac);};
+  A.estados.forEach((E,i)=>{
+    E.items.forEach(it=>{
+      const s=G.prods[it.p].r[it.d];
+      if(s!==undefined){if(!G.nts.has(s))add(i,s,{t:'d',n:E.trans[s]});return;}
+      if(it.p===0){add(i,'$',{t:'acc'});return;}
+      let la;
+      if(modo==='LR(0)')la=[...G.ts,'$'];
+      else if(modo==='SLR')la=[...G.follow[G.prods[it.p].l]];
+      else la=[...it.la];
+      la.forEach(t=>add(i,t,{t:'r',n:it.p}));
+    });
+  });
+  const goto=A.estados.map(E=>{const g={};for(const s in E.trans)if(G.nts.has(s))g[s]=E.trans[s];return g;});
+  T.forEach((fila,i)=>{
+    for(const t in fila){
+      let acs=fila[t];
+      if(acs.length<2)continue;
+      const original=acs.slice();
+      const d=acs.find(a=>a.t==='d'),rs=acs.filter(a=>a.t==='r');
+      let kind=d?'dr':'rr';
+      if(d&&rs.length===1&&prec){
+        const pr=precRegla(G,rs[0].n,prec),pt=prec.tokens&&prec.tokens[t];
+        if(pr&&pt){
+          let dec;
+          if(pr.n>pt.n)dec='r';else if(pr.n<pt.n)dec='d';else dec=pt.a==='izq'?'r':pt.a==='der'?'d':'e';
+          const porque=dec==='r'?`la regla «${prodTxt(G,rs[0].n)}» ata más que «${t}»`:dec==='d'?`«${t}» ata más que la regla «${prodTxt(G,rs[0].n)}»`:dec==='e'?`mismo nivel y «${t}» es no asociativo: error de sintaxis`:'';
+          const porque2=(pr.n===pt.n&&dec!=='e')?`mismo nivel y «${t}» asocia a la ${pt.a==='izq'?'izquierda':'derecha'}`:porque;
+          if(dec==='e')fila[t]=[{t:'e'}];else fila[t]=[dec==='r'?rs[0]:d];
+          resueltos.push({estado:i,tok:t,kind,por:porque2,gana:dec});
+          continue;
+        }
+      }
+      /* sin resolver: bison elige desplazar, o la regla que aparece primero */
+      const gana=d?d:rs.slice().sort((a,b)=>a.n-b.n)[0];
+      conflictos.push({estado:i,tok:t,kind:d&&rs.length?(rs.length>1?'dr+rr':'dr'):'rr',acciones:original,defecto:gana});
+      fila[t]=[gana];
+    }
+  });
+  return {T,goto,conflictos,resueltos,modo,A};
+}
+const accTxt=(G,a)=>a.t==='d'?'d'+a.n:a.t==='r'?'r'+a.n:a.t==='acc'?'acc':'error';
+const accLarga=(G,a)=>a.t==='d'?'desplazar y pasar al estado '+a.n:a.t==='r'?'reducir con '+prodTxt(G,a.n):a.t==='acc'?'aceptar':'error';
+/* ---- tokenizar ---- */
+function tokenizar(G,texto){
+  const orden=G.ts.slice().sort((a,b)=>b.length-a.length);const out=[];
+  texto.trim().split(/\s+/).filter(Boolean).forEach(ch=>{
+    if(G.ts.includes(ch)){out.push(ch);return;}
+    let i=0;
+    while(i<ch.length){
+      const m=orden.find(t=>ch.startsWith(t,i));
+      if(!m)throw new ErrGram('«'+ch.slice(i)+'» no es un terminal de la gramática (los terminales son: '+G.ts.join(' ')+')');
+      out.push(m);i+=m.length;
+    }
+  });
+  return out;
+}
+/* ---- el análisis, con una instantánea por paso ---- */
+function analizarLR(G,TB,toks){
+  const entrada=[...toks,'$'];let ip=0;
+  const pila=[{st:0,sim:null,arbol:null}];const pasos=[];
+  const snap=(ac,txt,extra)=>pasos.push(Object.assign({pila:pila.map(x=>({st:x.st,sim:x.sim,arbol:x.arbol})),ip,ac,txt},extra||{}));
+  let n=0;
+  for(;;){
+    if(++n>2000)throw new ErrGram('El análisis no termina (más de 2000 pasos)');
+    const st=pila[pila.length-1].st,t=entrada[ip];
+    const as=TB.T[st][t];
+    if(!as||as[0].t==='e'){
+      const esp=Object.keys(TB.T[st]).filter(x=>TB.T[st][x][0].t!=='e');
+      snap('error',as?`En el estado ${st} con «${t==='$'?'$':t}» el programa declaró un error (precedencia no asociativa).`:`Error de sintaxis: en el estado ${st} no hay acción con «${t==='$'?'el fin de la entrada':t}». Se esperaba: ${esp.length?esp.map(x=>x==='$'?'el fin':x).join(', '):'nada'}.`,{error:true});
+      return {pasos,ok:false};
+    }
+    const a=as[0];
+    if(a.t==='d'){
+      snap('d',`desplazar «${t}» y pasar al estado ${a.n}`,{leer:ip});
+      pila.push({st:a.n,sim:t,arbol:{s:t,h:[]}});ip++;
+    }else if(a.t==='r'){
+      const P=G.prods[a.n],k=P.r.length;
+      snap('r',`reducir con ${prodTxt(G,a.n)}`,{prod:a.n,sacar:k});
+      const hijos=k?pila.splice(pila.length-k,k).map(x=>x.arbol):[];
+      const e2=pila[pila.length-1].st,g=TB.goto[e2][P.l];
+      if(g===undefined){snap('error','Tabla goto incompleta',{error:true});return {pasos,ok:false};}
+      pila.push({st:g,sim:P.l,arbol:{s:P.l,h:hijos,p:a.n}});
+    }else{
+      snap('acc','aceptar: la entrada es una frase de la gramática',{});
+      return {pasos,ok:true,arbol:pila[pila.length-1].arbol};
+    }
+  }
+}
+
+/* ===== Utilidades de interfaz: escape, árbol de análisis en SVG, gramáticas de ejemplo ===== */
+const ESC=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const GRAMS={
+  expr:{n:'Expresiones (E, T, F)',g:'E -> E + T | T\nT -> T * F | F\nF -> ( E ) | id',ej:['id + id * id','( id + id ) * id','id * ( id + id ) * id','id + * id']},
+  lr:{n:'L = R (punteros)',g:'S -> L = R | R\nL -> * R | id\nR -> L',ej:['* id = id','id = * id','id','id = id = id']},
+  rr:{n:'A y B con c',g:'S -> a A d | b B d | a B e | b A e\nA -> c\nB -> c',ej:['a c d','b c d','a c e','b c e']},
+  amb:{n:'E + E y E * E (ambigua)',g:'E -> E + E | E * E | ( E ) | id',ej:['id + id * id','id * id + id','id + id + id','( id + id ) * id']},
+  sel:{n:'if sin else (ambigua)',g:'S -> if c then S | if c then S else S | x',ej:['if c then x','if c then x else x','if c then if c then x else x']}
+};
+/* dibuja un bosque de árboles de análisis; marca(n) devuelve true si el nodo se resalta */
+function svgArbol(raices,aria,marca){
+  const CWm=7.2,GX=10,GY=42;
+  const copia=n=>({s:n.s,p:n.p,h:n.h.map(copia),ref:n});
+  const R=raices.map(copia);
+  R.forEach(function eps(n){if(n.p!==undefined&&!n.h.length)n.h=[{s:'ε',h:[],ref:{}}];n.h.forEach(eps);});
+  const ancho=n=>Math.max(30,n.s.length*CWm+14);
+  function lay(n){n._w=ancho(n);n.h.forEach(lay);const t=n.h.reduce((s,c)=>s+c._sub,0)+GX*Math.max(0,n.h.length-1);n._t=t;n._sub=Math.max(n._w,t);}
+  const todos=[];let alto=0;
+  function pos(n,x,y){n._cx=x+n._sub/2;n._y=y;alto=Math.max(alto,y);todos.push(n);let cx=x+(n._sub-n._t)/2;n.h.forEach(c=>{pos(c,cx,y+GY);cx+=c._sub+GX;});}
+  let x=10;R.forEach(r=>{lay(r);pos(r,x,10);x+=r._sub+24;});
+  const W=Math.max(40,x-14),H=alto+44;
+  let o=`<svg viewBox="0 0 ${W.toFixed(0)} ${H.toFixed(0)}" style="width:${W.toFixed(0)}px;max-width:none;height:auto" role="img" aria-label="${ESC(aria)}">`;
+  todos.forEach(n=>n.h.forEach(c=>{o+=`<path d="M${n._cx.toFixed(1)} ${n._y+26}L${c._cx.toFixed(1)} ${c._y}" style="stroke:var(--muted);stroke-width:1.3;fill:none"/>`;}));
+  todos.forEach(n=>{
+    const term=!n.h.length&&n.p===undefined;
+    const hi=marca&&marca(n.ref);
+    const f=term?'var(--c-enl-s)':'var(--c-red-s)',b=term?'var(--c-enl)':'var(--c-red)';
+    o+=`<rect x="${(n._cx-n._w/2).toFixed(1)}" y="${n._y}" width="${n._w.toFixed(1)}" height="26" rx="7" style="fill:${f};stroke:${hi?'var(--accent)':b};stroke-width:${hi?3:1.5}"/>`;
+    o+=`<text x="${n._cx.toFixed(1)}" y="${n._y+17}" text-anchor="middle" style="font:600 12px var(--f-mono);fill:var(--ink)">${ESC(n.s)}</text>`;
+  });
+  return o+'</svg>';
+}
+
+  const sp=q('#l42-pre');const orden=['expr','lr','rr','amb','sel'];
+  orden.forEach(k=>{const o=document.createElement('option');o.value=k;o.textContent=GRAMS[k].n;sp.appendChild(o);});
+  let G=null,TB=null,R=null,paso=0,err=null;
+  const PREC={tokens:{'+':{n:1,a:'izq'},'*':{n:2,a:'izq'}}};
+  function construir(){
+    err=null;G=TB=R=null;
+    try{
+      G=parseGram(q('#l42-g').value);
+      const a0=automataLR0(G),m=q('#l42-m').value;
+      const A=m==='LR(1)'?automataLR1(G):m==='LALR'?automataLALR(G,a0):a0;
+      const prec=q('#l42-p').value==='si'?PREC:null;
+      TB=tabla(G,A,m,prec);
+      R=analizarLR(G,TB,tokenizar(G,q('#l42-e').value));
+    }catch(e){if(!(e instanceof ErrGram))throw e;err=e.message;}
+    paso=0;
+    const r=q('#l42-r');r.max=R?R.pasos.length-1:0;r.value=0;
+    pintar();
+  }
+  function celda(E,t){
+    if(!TB)return '';
+    const c=TB.conflictos.find(x=>x.estado===E&&x.tok===t);
+    if(c)return {t:c.acciones.map(a=>accTxt(G,a)).join('/'),mal:true};
+    const a=TB.T[E][t];if(!a)return {t:'',mal:false};
+    return {t:accTxt(G,a[0]),mal:false};
+  }
+  function pintar(){
+    const sal=q('#l42-out span');
+    if(err){['#l42-c','#l42-pl','#l42-a','#l42-tb','#l42-hi'].forEach(s=>q(s).innerHTML='');sal.innerHTML=`<b class="warn">${ESC(err)}</b>`;return;}
+    const P=R.pasos,p=P[paso];
+    const toks=[...tokenizar(G,q('#l42-e').value),'$'];
+    q('#l42-c').innerHTML=toks.map((t,i)=>`<span class="l42-tok ${i<p.ip?'ya':i===p.ip?'ahora':''}">${ESC(t)}</span>`).join('');
+    q('#l42-pl').innerHTML=p.pila.map((x,i)=>`<div class="l42-par ${i===p.pila.length-1?'cima':''}"><i>${x.sim?ESC(x.sim):'·'}</i><b>${x.st}</b></div>`).join('');
+    q('#l42-a').innerHTML=p.pila.filter(x=>x.arbol).length?svgArbol(p.pila.filter(x=>x.arbol).map(x=>x.arbol),'Subárboles construidos hasta este paso'):'<span class="hint">La pila todavía no tiene símbolos: aún no se ha desplazado nada.</span>';
+    /* tabla */
+    const cols=[...G.ts,'$'],nts=[...G.nts].filter(n=>n!==G.aug);
+    const cur=p.pila[p.pila.length-1].st,tk=toks[p.ip];
+    let h='<table class="l42-t"><thead><tr><th>estado</th>'+cols.map(c=>`<th>${ESC(c)}</th>`).join('')+nts.map(n=>`<th>${ESC(n)}</th>`).join('')+'</tr></thead><tbody>';
+    TB.T.forEach((f,i)=>{
+      h+=`<tr><th>${i}</th>`;
+      cols.forEach(c=>{const x=celda(i,c);h+=`<td class="${x.mal?'mal':''} ${i===cur&&c===tk&&!p.error?'ahora':''}">${ESC(x.t)}</td>`;});
+      nts.forEach(n=>{const g=TB.goto[i][n];h+=`<td>${g===undefined?'':g}</td>`;});
+      h+='</tr>';
+    });
+    q('#l42-tb').innerHTML=h+'</tbody></table>';
+    /* historial */
+    let hh='<table class="l42-t l42-h"><thead><tr><th>paso</th><th>pila</th><th>entrada</th><th>acción</th></tr></thead><tbody>';
+    for(let i=0;i<=paso;i++){const x=P[i];hh+=`<tr class="${i===paso?'act':''}"><td>${i+1}</td><td>${ESC(x.pila.map(y=>y.st+(y.sim?' '+y.sim:'')).join(' '))}</td><td>${ESC(toks.slice(x.ip).join(' '))}</td><td>${ESC(x.txt)}</td></tr>`;}
+    q('#l42-hi').innerHTML=hh+'</tbody></table>';
+    const sc=q('#l42-hi');sc.scrollTop=sc.scrollHeight;
+    q('#l42-r').value=paso;
+    /* lectura */
+    let m=`Paso <b>${paso+1}</b> de ${P.length}. `;
+    if(p.error)m+=`<b class="warn">${ESC(p.txt)}</b>`;
+    else if(p.ac==='acc')m+=`<b>${ESC(p.txt)}</b> ${P.length} pasos: ${P.filter(x=>x.ac==='d').length} desplazamientos, ${P.filter(x=>x.ac==='r').length} reducciones y la aceptación.`;
+    else if(p.ac==='d')m+=`Estado ${cur}, entrada «${ESC(tk)}»: la tabla dice <b>d${TB.T[cur][tk][0].n}</b>. Acción: ${ESC(p.txt)}.`;
+    else m+=`Estado ${cur}, entrada «${ESC(tk)}»: la tabla dice <b>r${p.prod}</b>. Acción: ${ESC(p.txt)}; salen ${p.sacar} símbolo${p.sacar===1?'':'s'} de la pila y, con el estado que queda debajo, el ir_a de ${ESC(G.prods[p.prod].l)} decide el estado nuevo.`;
+    const cf=TB.conflictos.length,rs=TB.resueltos.length;
+    if(cf)m+=` <b class="warn">La tabla ${TB.modo} tiene ${cf} conflicto${cf===1?'':'s'} (celdas rojas); se aplicó la regla por defecto: desplazar, o la regla que aparece primero.</b>`;
+    else if(rs)m+=` La precedencia declarada resolvió ${rs} conflicto${rs===1?'':'s'} de la tabla.`;
+    sal.innerHTML=m;
+  }
+  function cargarEj(k){
+    const ch=q('#l42-ch');ch.innerHTML='';
+    GRAMS[k].ej.forEach(x=>{const b=document.createElement('button');b.type='button';b.textContent=x;b.addEventListener('click',()=>{q('#l42-e').value=x;construir();});ch.appendChild(b);});
+  }
+  sp.addEventListener('change',()=>{const k=sp.value;q('#l42-g').value=GRAMS[k].g;q('#l42-e').value=GRAMS[k].ej[0];cargarEj(k);construir();});
+  ['#l42-m','#l42-p'].forEach(s=>q(s).addEventListener('change',construir));
+  q('#l42-g').addEventListener('input',construir);q('#l42-e').addEventListener('input',construir);
+  q('#l42-ini').addEventListener('click',()=>{paso=0;if(R)pintar();});
+  q('#l42-ant').addEventListener('click',()=>{if(R&&paso>0){paso--;pintar();}});
+  q('#l42-sig').addEventListener('click',()=>{if(R&&paso<R.pasos.length-1){paso++;pintar();}});
+  q('#l42-fin').addEventListener('click',()=>{if(R){paso=R.pasos.length-1;pintar();}});
+  q('#l42-r').addEventListener('input',e=>{if(R){paso=Number(e.target.value);pintar();}});
+  q('#l42-g').value=GRAMS.expr.g;q('#l42-e').value=GRAMS.expr.ej[0];cargarEj('expr');construir();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="04-lab-3"]');
+  const q=s=>raiz.querySelector(s);
+  /* ===== Motor LR: gramáticas, FIRST/FOLLOW, autómata LR(0), LR(1), LALR, tablas, conflictos, análisis ===== */
+class ErrGram extends Error{}
+function parseGram(text){
+  const lines=text.split('\n').map(s=>s.replace(/#.*$/,'').trim()).filter(Boolean);
+  if(!lines.length)throw new ErrGram('La gramática está vacía: escribe al menos una regla, por ejemplo  E -> E + T | T');
+  const prods=[];const nts=new Set();const rawAlts=[];
+  for(const ln of lines){
+    const m=ln.match(/^(\S+)\s*(?:->|→|::=)\s*(.*)$/);
+    if(!m)throw new ErrGram('La línea «'+ln+'» no tiene flecha. Cada regla se escribe  A -> alternativa | alternativa');
+    nts.add(m[1]);
+    m[2].split('|').forEach(alt=>{
+      const r=alt.trim().split(/\s+/).filter(x=>x&&x!=='ε'&&x!=='eps');
+      rawAlts.push({l:m[1],r});
+    });
+  }
+  const start=rawAlts[0].l,aug=start+"'";
+  prods.push({l:aug,r:[start]});
+  rawAlts.forEach(a=>prods.push(a));
+  const ts=[],syms=[];
+  const vistoS=new Set();
+  prods.forEach(p=>{[p.l,...p.r].forEach(s=>{if(!vistoS.has(s)){vistoS.add(s);syms.push(s);}});});
+  prods.forEach(p=>p.r.forEach(s=>{if(!nts.has(s)&&s!==aug&&!ts.includes(s))ts.push(s);}));
+  nts.add(aug);
+  const byL={};prods.forEach((p,i)=>{(byL[p.l]=byL[p.l]||[]).push(i);});
+  const G={prods,nts,ts,syms,start,aug,byL};
+  calcFirstFollow(G);
+  return G;
+}
+const prodTxt=(G,p)=>G.prods[p].l+' → '+(G.prods[p].r.length?G.prods[p].r.join(' '):'ε');
+function itemTxt(G,p,d,la){
+  const r=G.prods[p].r.slice();r.splice(d,0,'•');
+  let s=G.prods[p].l+' → '+r.join(' ');
+  if(la)s+='  , '+[...la].join('/');
+  return s;
+}
+function calcFirstFollow(G){
+  const first={},nullable=new Set();
+  G.ts.forEach(t=>first[t]=new Set([t]));first['$']=new Set(['$']);
+  G.nts.forEach(n=>first[n]=new Set());
+  let ch=true;
+  while(ch){ch=false;
+    G.prods.forEach(p=>{
+      let todos=true;
+      for(const s of p.r){
+        first[s].forEach(x=>{if(!first[p.l].has(x)){first[p.l].add(x);ch=true;}});
+        if(!nullable.has(s)){todos=false;break;}
+      }
+      if(todos&&!nullable.has(p.l)){nullable.add(p.l);ch=true;}
+    });
+  }
+  const follow={};G.nts.forEach(n=>follow[n]=new Set());follow[G.aug].add('$');
+  ch=true;
+  while(ch){ch=false;
+    G.prods.forEach(p=>{
+      p.r.forEach((s,i)=>{
+        if(!G.nts.has(s))return;
+        let todos=true;
+        for(let j=i+1;j<p.r.length;j++){
+          first[p.r[j]].forEach(x=>{if(!follow[s].has(x)){follow[s].add(x);ch=true;}});
+          if(!nullable.has(p.r[j])){todos=false;break;}
+        }
+        if(todos)follow[p.l].forEach(x=>{if(!follow[s].has(x)){follow[s].add(x);ch=true;}});
+      });
+    });
+  }
+  G.first=first;G.nullable=nullable;G.follow=follow;
+}
+/* primeros de una secuencia seguida de un terminal */
+function firstSeq(G,seq,la){
+  const out=new Set();
+  for(const s of seq){G.first[s].forEach(x=>out.add(x));if(!G.nullable.has(s))return out;}
+  out.add(la);return out;
+}
+/* ---- LR(0) ---- */
+function cierre0(G,kernel){
+  const vis=new Set(),out=[];
+  const add=(p,d)=>{const k=p+','+d;if(!vis.has(k)){vis.add(k);out.push([p,d]);}};
+  kernel.forEach(i=>add(i[0],i[1]));
+  for(let i=0;i<out.length;i++){
+    const s=G.prods[out[i][0]].r[out[i][1]];
+    if(s!==undefined&&G.nts.has(s))G.byL[s].forEach(q=>add(q,0));
+  }
+  return out;
+}
+function automataLR0(G){
+  const claveK=k=>k.map(i=>i[0]+','+i[1]).sort().join(';');
+  const estados=[],idx=new Map();
+  const nuevo=k=>{const c=claveK(k);if(idx.has(c))return idx.get(c);const n=estados.length;if(n>=120)throw new ErrGram('Esta gramática produce más de 120 estados: usa una más pequeña');idx.set(c,n);estados.push({kernel:k,items:cierre0(G,k).map(i=>({p:i[0],d:i[1],la:null})),trans:{}});return n;};
+  nuevo([[0,0]]);
+  for(let i=0;i<estados.length;i++){
+    const E=estados[i];
+    for(const s of G.syms){
+      const mov=E.items.filter(it=>G.prods[it.p].r[it.d]===s).map(it=>[it.p,it.d+1]);
+      if(mov.length)E.trans[s]=nuevo(mov);
+    }
+  }
+  estados.forEach(E=>{E.nk=E.kernel.length;});
+  return {estados,tipo:'LR(0)'};
+}
+/* ---- LR(1) canónico: cada estado es un conjunto de ítems con un terminal de anticipación ---- */
+function cierre1(G,kernel){
+  const vis=new Set(),out=[];
+  const add=(p,d,la)=>{const k=p+','+d+','+la;if(!vis.has(k)){vis.add(k);out.push([p,d,la]);}};
+  kernel.forEach(i=>add(i[0],i[1],i[2]));
+  for(let i=0;i<out.length;i++){
+    const [p,d,la]=out[i],s=G.prods[p].r[d];
+    if(s!==undefined&&G.nts.has(s)){
+      const fs=firstSeq(G,G.prods[p].r.slice(d+1),la);
+      G.byL[s].forEach(q=>fs.forEach(f=>add(q,0,f)));
+    }
+  }
+  return out;
+}
+function agrupar(its){ /* [[p,d,la]] -> [{p,d,la:Set}] conservando el orden de aparición */
+  const m=new Map(),out=[];
+  its.forEach(([p,d,la])=>{const k=p+','+d;if(!m.has(k)){const o={p,d,la:new Set()};m.set(k,o);out.push(o);}m.get(k).la.add(la);});
+  return out;
+}
+function automataLR1(G){
+  const clave=k=>k.map(i=>i.join(',')).sort().join(';');
+  const estados=[],idx=new Map();
+  const nuevo=k=>{const c=clave(k);if(idx.has(c))return idx.get(c);const n=estados.length;if(n>=120)throw new ErrGram('Esta gramática produce más de 120 estados: usa una más pequeña');idx.set(c,n);estados.push({kernel:k,items:agrupar(cierre1(G,k)),trans:{}});return n;};
+  nuevo([[0,0,'$']]);
+  for(let i=0;i<estados.length;i++){
+    const E=estados[i];
+    for(const s of G.syms){
+      const mov=[];
+      cierre1(G,E.kernel).forEach(([p,d,la])=>{if(G.prods[p].r[d]===s)mov.push([p,d+1,la]);});
+      if(mov.length)E.trans[s]=nuevo(mov);
+    }
+  }
+  estados.forEach(E=>{E.nk=agrupar(E.kernel).length;});
+  return {estados,tipo:'LR(1)'};
+}
+/* ---- LALR: el autómata LR(0) con la unión de los anticipos de los estados LR(1) que comparten núcleo ---- */
+function automataLALR(G,a0,a1){
+  a0=a0||automataLR0(G);a1=a1||automataLR1(G);
+  const claveN=k=>k.map(i=>i[0]+','+i[1]).sort().join(';');
+  const mapa=new Map();a0.estados.forEach((E,i)=>mapa.set(claveN(E.kernel),i));
+  const estados=a0.estados.map(E=>({kernel:E.kernel,nk:E.nk,trans:E.trans,items:E.items.map(it=>({p:it.p,d:it.d,la:new Set()}))}));
+  const origen=a1.estados.map(E=>mapa.get(claveN(agrupar(E.kernel).map(i=>[i.p,i.d]))));
+  a1.estados.forEach((E,j)=>{
+    const L=estados[origen[j]];
+    E.items.forEach(it=>{const t=L.items.find(x=>x.p===it.p&&x.d===it.d);it.la.forEach(x=>t.la.add(x));});
+  });
+  return {estados,tipo:'LALR',origen};
+}
+/* ---- tablas ---- */
+/* prec: {tokens:{t:{n,a}}, reglas:{p:{n,a}}} ; n = nivel (más alto ata más), a = 'izq'|'der'|'no' */
+function precRegla(G,p,prec){
+  if(!prec)return null;
+  if(prec.reglas&&prec.reglas[p])return prec.reglas[p];
+  const r=G.prods[p].r;
+  for(let i=r.length-1;i>=0;i--)if(!G.nts.has(r[i])){return prec.tokens&&prec.tokens[r[i]]||null;}
+  return null;
+}
+function tabla(G,A,modo,prec){
+  /* modo: 'LR(0)' | 'SLR' | 'LALR' | 'LR(1)' */
+  const T=A.estados.map(()=>({}));const conflictos=[],resueltos=[];
+  const add=(i,t,ac)=>{(T[i][t]=T[i][t]||[]);if(!T[i][t].some(x=>x.t===ac.t&&x.n===ac.n))T[i][t].push(ac);};
+  A.estados.forEach((E,i)=>{
+    E.items.forEach(it=>{
+      const s=G.prods[it.p].r[it.d];
+      if(s!==undefined){if(!G.nts.has(s))add(i,s,{t:'d',n:E.trans[s]});return;}
+      if(it.p===0){add(i,'$',{t:'acc'});return;}
+      let la;
+      if(modo==='LR(0)')la=[...G.ts,'$'];
+      else if(modo==='SLR')la=[...G.follow[G.prods[it.p].l]];
+      else la=[...it.la];
+      la.forEach(t=>add(i,t,{t:'r',n:it.p}));
+    });
+  });
+  const goto=A.estados.map(E=>{const g={};for(const s in E.trans)if(G.nts.has(s))g[s]=E.trans[s];return g;});
+  T.forEach((fila,i)=>{
+    for(const t in fila){
+      let acs=fila[t];
+      if(acs.length<2)continue;
+      const original=acs.slice();
+      const d=acs.find(a=>a.t==='d'),rs=acs.filter(a=>a.t==='r');
+      let kind=d?'dr':'rr';
+      if(d&&rs.length===1&&prec){
+        const pr=precRegla(G,rs[0].n,prec),pt=prec.tokens&&prec.tokens[t];
+        if(pr&&pt){
+          let dec;
+          if(pr.n>pt.n)dec='r';else if(pr.n<pt.n)dec='d';else dec=pt.a==='izq'?'r':pt.a==='der'?'d':'e';
+          const porque=dec==='r'?`la regla «${prodTxt(G,rs[0].n)}» ata más que «${t}»`:dec==='d'?`«${t}» ata más que la regla «${prodTxt(G,rs[0].n)}»`:dec==='e'?`mismo nivel y «${t}» es no asociativo: error de sintaxis`:'';
+          const porque2=(pr.n===pt.n&&dec!=='e')?`mismo nivel y «${t}» asocia a la ${pt.a==='izq'?'izquierda':'derecha'}`:porque;
+          if(dec==='e')fila[t]=[{t:'e'}];else fila[t]=[dec==='r'?rs[0]:d];
+          resueltos.push({estado:i,tok:t,kind,por:porque2,gana:dec});
+          continue;
+        }
+      }
+      /* sin resolver: bison elige desplazar, o la regla que aparece primero */
+      const gana=d?d:rs.slice().sort((a,b)=>a.n-b.n)[0];
+      conflictos.push({estado:i,tok:t,kind:d&&rs.length?(rs.length>1?'dr+rr':'dr'):'rr',acciones:original,defecto:gana});
+      fila[t]=[gana];
+    }
+  });
+  return {T,goto,conflictos,resueltos,modo,A};
+}
+const accTxt=(G,a)=>a.t==='d'?'d'+a.n:a.t==='r'?'r'+a.n:a.t==='acc'?'acc':'error';
+const accLarga=(G,a)=>a.t==='d'?'desplazar y pasar al estado '+a.n:a.t==='r'?'reducir con '+prodTxt(G,a.n):a.t==='acc'?'aceptar':'error';
+/* ---- tokenizar ---- */
+function tokenizar(G,texto){
+  const orden=G.ts.slice().sort((a,b)=>b.length-a.length);const out=[];
+  texto.trim().split(/\s+/).filter(Boolean).forEach(ch=>{
+    if(G.ts.includes(ch)){out.push(ch);return;}
+    let i=0;
+    while(i<ch.length){
+      const m=orden.find(t=>ch.startsWith(t,i));
+      if(!m)throw new ErrGram('«'+ch.slice(i)+'» no es un terminal de la gramática (los terminales son: '+G.ts.join(' ')+')');
+      out.push(m);i+=m.length;
+    }
+  });
+  return out;
+}
+/* ---- el análisis, con una instantánea por paso ---- */
+function analizarLR(G,TB,toks){
+  const entrada=[...toks,'$'];let ip=0;
+  const pila=[{st:0,sim:null,arbol:null}];const pasos=[];
+  const snap=(ac,txt,extra)=>pasos.push(Object.assign({pila:pila.map(x=>({st:x.st,sim:x.sim,arbol:x.arbol})),ip,ac,txt},extra||{}));
+  let n=0;
+  for(;;){
+    if(++n>2000)throw new ErrGram('El análisis no termina (más de 2000 pasos)');
+    const st=pila[pila.length-1].st,t=entrada[ip];
+    const as=TB.T[st][t];
+    if(!as||as[0].t==='e'){
+      const esp=Object.keys(TB.T[st]).filter(x=>TB.T[st][x][0].t!=='e');
+      snap('error',as?`En el estado ${st} con «${t==='$'?'$':t}» el programa declaró un error (precedencia no asociativa).`:`Error de sintaxis: en el estado ${st} no hay acción con «${t==='$'?'el fin de la entrada':t}». Se esperaba: ${esp.length?esp.map(x=>x==='$'?'el fin':x).join(', '):'nada'}.`,{error:true});
+      return {pasos,ok:false};
+    }
+    const a=as[0];
+    if(a.t==='d'){
+      snap('d',`desplazar «${t}» y pasar al estado ${a.n}`,{leer:ip});
+      pila.push({st:a.n,sim:t,arbol:{s:t,h:[]}});ip++;
+    }else if(a.t==='r'){
+      const P=G.prods[a.n],k=P.r.length;
+      snap('r',`reducir con ${prodTxt(G,a.n)}`,{prod:a.n,sacar:k});
+      const hijos=k?pila.splice(pila.length-k,k).map(x=>x.arbol):[];
+      const e2=pila[pila.length-1].st,g=TB.goto[e2][P.l];
+      if(g===undefined){snap('error','Tabla goto incompleta',{error:true});return {pasos,ok:false};}
+      pila.push({st:g,sim:P.l,arbol:{s:P.l,h:hijos,p:a.n}});
+    }else{
+      snap('acc','aceptar: la entrada es una frase de la gramática',{});
+      return {pasos,ok:true,arbol:pila[pila.length-1].arbol};
+    }
+  }
+}
+
+/* ===== Utilidades de interfaz: escape, árbol de análisis en SVG, gramáticas de ejemplo ===== */
+const ESC=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const GRAMS={
+  expr:{n:'Expresiones (E, T, F)',g:'E -> E + T | T\nT -> T * F | F\nF -> ( E ) | id',ej:['id + id * id','( id + id ) * id','id * ( id + id ) * id','id + * id']},
+  lr:{n:'L = R (punteros)',g:'S -> L = R | R\nL -> * R | id\nR -> L',ej:['* id = id','id = * id','id','id = id = id']},
+  rr:{n:'A y B con c',g:'S -> a A d | b B d | a B e | b A e\nA -> c\nB -> c',ej:['a c d','b c d','a c e','b c e']},
+  amb:{n:'E + E y E * E (ambigua)',g:'E -> E + E | E * E | ( E ) | id',ej:['id + id * id','id * id + id','id + id + id','( id + id ) * id']},
+  sel:{n:'if sin else (ambigua)',g:'S -> if c then S | if c then S else S | x',ej:['if c then x','if c then x else x','if c then if c then x else x']}
+};
+/* dibuja un bosque de árboles de análisis; marca(n) devuelve true si el nodo se resalta */
+function svgArbol(raices,aria,marca){
+  const CWm=7.2,GX=10,GY=42;
+  const copia=n=>({s:n.s,p:n.p,h:n.h.map(copia),ref:n});
+  const R=raices.map(copia);
+  R.forEach(function eps(n){if(n.p!==undefined&&!n.h.length)n.h=[{s:'ε',h:[],ref:{}}];n.h.forEach(eps);});
+  const ancho=n=>Math.max(30,n.s.length*CWm+14);
+  function lay(n){n._w=ancho(n);n.h.forEach(lay);const t=n.h.reduce((s,c)=>s+c._sub,0)+GX*Math.max(0,n.h.length-1);n._t=t;n._sub=Math.max(n._w,t);}
+  const todos=[];let alto=0;
+  function pos(n,x,y){n._cx=x+n._sub/2;n._y=y;alto=Math.max(alto,y);todos.push(n);let cx=x+(n._sub-n._t)/2;n.h.forEach(c=>{pos(c,cx,y+GY);cx+=c._sub+GX;});}
+  let x=10;R.forEach(r=>{lay(r);pos(r,x,10);x+=r._sub+24;});
+  const W=Math.max(40,x-14),H=alto+44;
+  let o=`<svg viewBox="0 0 ${W.toFixed(0)} ${H.toFixed(0)}" style="width:${W.toFixed(0)}px;max-width:none;height:auto" role="img" aria-label="${ESC(aria)}">`;
+  todos.forEach(n=>n.h.forEach(c=>{o+=`<path d="M${n._cx.toFixed(1)} ${n._y+26}L${c._cx.toFixed(1)} ${c._y}" style="stroke:var(--muted);stroke-width:1.3;fill:none"/>`;}));
+  todos.forEach(n=>{
+    const term=!n.h.length&&n.p===undefined;
+    const hi=marca&&marca(n.ref);
+    const f=term?'var(--c-enl-s)':'var(--c-red-s)',b=term?'var(--c-enl)':'var(--c-red)';
+    o+=`<rect x="${(n._cx-n._w/2).toFixed(1)}" y="${n._y}" width="${n._w.toFixed(1)}" height="26" rx="7" style="fill:${f};stroke:${hi?'var(--accent)':b};stroke-width:${hi?3:1.5}"/>`;
+    o+=`<text x="${n._cx.toFixed(1)}" y="${n._y+17}" text-anchor="middle" style="font:600 12px var(--f-mono);fill:var(--ink)">${ESC(n.s)}</text>`;
+  });
+  return o+'</svg>';
+}
+
+  const GT=GRAMS.sel.g;
+  const G=parseGram(GT);const A0=automataLR0(G);
+  q('#l43-gr').textContent=GT.replace(/ \| /g,'\n   | ').replace('S ->','S ->');
+  const PRE=[
+    ['sin declaraciones',''],
+    ['%nonassoc then; %nonassoc else  (else ata más)','%nonassoc then\n%nonassoc else'],
+    ['%nonassoc else; %nonassoc then  (la regla corta ata más)','%nonassoc else\n%nonassoc then'],
+    ['mismo nivel, %right','%right then else'],
+    ['mismo nivel, %nonassoc','%nonassoc then else'],
+    ['solo else','%nonassoc else']
+  ];
+  const pc=q('#l43-pc');
+  PRE.forEach(p=>{const b=document.createElement('button');b.type='button';b.textContent=p[0];b.addEventListener('click',()=>{q('#l43-d').value=p[1];pintar();});pc.appendChild(b);});
+  function leerPrec(txt){
+    const tokens={};let nivel=0;const mapa={};G.ts.forEach(t=>mapa[t.toLowerCase()]=t);
+    const lineas=txt.split('\n').map(s=>s.trim()).filter(Boolean);
+    for(const ln of lineas){
+      const m=ln.match(/^%(left|right|nonassoc)\s+(.+)$/);
+      if(!m)throw new ErrGram('Línea no válida: «'+ln+'». Usa  %left, %right o %nonassoc seguido de terminales (then, else, if, c, x).');
+      nivel++;
+      m[2].trim().split(/\s+/).forEach(t=>{
+        const r=mapa[t.toLowerCase().replace(/^'|'$/g,'')];
+        if(!r)throw new ErrGram('«'+t+'» no es un terminal de la gramática (los terminales son: '+G.ts.join(', ')+').');
+        tokens[r]={n:nivel,a:m[1]==='left'?'izq':m[1]==='right'?'der':'no'};
+      });
+    }
+    return {tokens,reglas:{}};
+  }
+  const PRUEBAS=['if c then x','if c then x else x','if c then if c then x else x'];
+  function analiza(TB,txt){try{return analizarLR(G,TB,tokenizar(G,txt));}catch(e){if(!(e instanceof ErrGram))throw e;return {ok:false,pasos:[{txt:e.message}]};}}
+  function destino(arbol){ /* a qué if pertenece el else de la entrada anidada */
+    if(!arbol)return '';
+    const sub=arbol.h.filter(x=>x.s==='S');
+    if(arbol.p===2&&sub[0]&&sub[0].p===1)return 'afuera';
+    if(arbol.p===1&&sub[0]&&sub[0].p===2)return 'adentro';
+    return '';
+  }
+  function pintar(){
+    const sal=q('#l43-out span'),inf=q('#l43-inf');
+    let prec;
+    try{prec=leerPrec(q('#l43-d').value);}catch(e){if(!(e instanceof ErrGram))throw e;inf.textContent='';q('#l43-a').innerHTML='';q('#l43-mt').innerHTML='';sal.innerHTML=`<b class="warn">${ESC(e.message)}</b>`;return;}
+    const TB=tabla(G,A0,'SLR',prec);
+    let t='';
+    if(TB.conflictos.length)TB.conflictos.forEach(c=>{t+=`conflicto en el estado ${c.estado}, terminal «${c.tok}»:\n   reducir con ${prodTxt(G,c.acciones.find(a=>a.t==='r').n)}\n   desplazar «${c.tok}» y pasar al estado ${c.acciones.find(a=>a.t==='d').n}\n   sin precedencia aplicable: se desplaza (la regla por defecto de bison)\n`;});
+    TB.resueltos.forEach(r=>{t+=`estado ${r.estado}, «${r.tok}»: resuelto, ${r.gana==='d'?'desplazar':r.gana==='r'?'reducir':'error'} (${r.por})\n`;});
+    t=(TB.conflictos.length?`conflicts: ${TB.conflictos.length} shift/reduce\n`:'sin conflictos\n')+t;
+    inf.textContent=t;
+    const txt=q('#l43-e').value,R=analiza(TB,txt);
+    const frase='if c then if c then x else x';
+    let m='';
+    if(R.ok){
+      const dest=destino(R.arbol);
+      q('#l43-a').innerHTML=svgArbol([R.arbol],'Árbol de análisis de la entrada',n=>n&&n.s==='else');
+      m=`El analizador <b>acepta</b> la entrada (${R.pasos.length} pasos, contando la aceptación).`;
+      if(txt.trim()===frase||tokenizar(G,txt).join(' ')===frase)m+=dest==='adentro'?' El <b>else</b> pertenece al <b>if de adentro</b>, el más cercano: es la lectura de C y Java.':' El <b>else</b> pertenece al <b>if de afuera</b>: el <code>if</code> de adentro quedó sin else.';
+    }else{
+      const u=R.pasos[R.pasos.length-1];
+      q('#l43-a').innerHTML='';
+      m=`<b class="warn">${ESC(u.txt)}</b> No hay árbol.`;
+    }
+    sal.innerHTML=m;
+    let tb='<table class="l43-t"><thead><tr><th>entrada</th><th>resultado</th><th>el else es de…</th></tr></thead><tbody>';
+    PRUEBAS.forEach(x=>{const r=analiza(TB,x);const d=r.ok?destino(r.arbol):'';tb+=`<tr><td>${ESC(x)}</td><td class="${r.ok?'ok':'no'}">${r.ok?'acepta':'rechaza'}</td><td>${r.ok?(x===frase?(d==='adentro'?'el if de adentro':'el if de afuera'):x.includes('else')?'su único if':'(no tiene else)'):ESC((r.pasos[r.pasos.length-1].txt||'').slice(0,70))}</td></tr>`;});
+    q('#l43-mt').innerHTML=tb+'</tbody></table>';
+  }
+  q('#l43-d').addEventListener('input',pintar);q('#l43-e').addEventListener('input',pintar);
+  q('#l43-d').value='';pintar();
+})();
+</script>
+</body>
+</html>

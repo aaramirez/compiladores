@@ -1,0 +1,1342 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Registros · Compiladores · Compiladores</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se traduce un lenguaje a código que ejecuta la máquina: análisis léxico y sintáctico LL y LR, análisis semántico, representación intermedia y SSA, optimizaciones, asignación de registros, WebAssembly, recolección de basura, JIT y LLVM, compilando Ceiba, el lenguaje diseñado en Lenguajes de programación.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="seleccion-y-asignacion-de-registros">
+<header class="topbar"><a class="brand" href="index.html"><b>Compiladores</b></a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 12 DE 14</span><h1>Selección de instrucciones y asignación de registros</h1><p class="lede">El código intermedio supone infinitas variables y operaciones a la medida; el procesador tiene unas decenas de registros y un repertorio fijo de instrucciones. Este capítulo cubre el árbol con instrucciones de RISC-V (*Reduced Instruction Set Computer*, versión cinco: un repertorio abierto y reducido; maximal munch y programación dinámica), calcula qué variables están vivas a la vez, colorea el grafo de interferencia con Chaitin y Briggs, decide qué se derrama a la pila, compara con el barrido lineal de los JIT (compiladores *just-in-time*, en el momento) y cierra con la planificación y la convención de llamada, siempre sobre el ciclo de sin_divisor.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>Del código intermedio a una máquina con registros (el conjunto de instrucciones está en Arquitectura del computador)</h2><div class="analogia"><b>Imagínalo así</b><p>La receta del código intermedio dice «bate esto en un tazón, mezcla aquello en otro tazón» y nunca se queda sin tazones. La cocina real tiene ocho hornallas y una despensa lejana. Alguien tiene que decidir qué hace cada hornalla (qué instrucción de la máquina), en cuál se pone cada olla (qué registro) y qué se guarda en la despensa cuando no cabe todo (qué se derrama a memoria). El fondo del compilador es ese cocinero.</p></div><div class="prose"><p>Hasta el <a href="09-optimizaciones.html">capítulo 9</a> el programa vivió en una <b>representación intermedia</b> (RI) con <b>temporales ilimitados</b> (<code>t1</code>, <code>t2</code>, … y las variables del programa) y operaciones a la medida (<code>x = y % z</code>, <code>x = cons y, z</code>). El <a href="10-maquina-de-pila.html">capítulo 10</a> y el <a href="11-webassembly.html">capítulo 11</a> tradujeron ese código a máquinas de pila, que no tienen registros que asignar. Este capítulo apunta a una <b>máquina con registros</b>: RISC-V (<i>Reduced Instruction Set Computer</i>, quinta generación) en su versión de 64 bits, <b>RV64</b>, la de <i>Arquitectura del computador</i> (<a href="https://aaramirez.github.io/arquitectura-del-computador/06-conjunto-de-instrucciones.html" target="_blank" rel="noopener">conjunto de instrucciones</a>), con <code>ld</code> y <code>sd</code> donde RV32I (la base de enteros de 32 bits) tiene <code>lw</code> y <code>sw</code>. Los registros <code>t0</code>, <code>t1</code>… del ensamblador son de la máquina y no los temporales <code>t1</code>…<code>t4</code> de la RI que aparecen en los comentarios: cuatro temporales de la RI terminan compartiendo <code>t0</code>. El fondo tiene que resolver tres problemas, que se atacan casi siempre en este orden:</p><ol class="steps"><li><span><b>Selección de instrucciones</b> (<i>instruction selection</i>): qué instrucciones de la máquina implementan cada operación de la RI.</span></li><li><span><b>Asignación de registros</b> (<i>register allocation</i>): cuál de los 32 registros guarda cada variable en cada momento, y qué va a la pila si no alcanzan.</span></li><li><span><b>Planificación</b> (<i>instruction scheduling</i>): en qué orden se emiten, para que el procesador no se detenga esperando resultados.</span></li></ol><p>Más un cuarto asunto que cruza los otros: la <b>convención de llamada</b>, el acuerdo sobre dónde van los argumentos y quién conserva qué registro. Se verá en la última sección.</p><p>El ejemplo es el ciclo de <code>sin_divisor</code>, la función de <code>primos.ceiba</code> que prueba divisores. <b>Un aviso sobre los listados:</b> para leer mejor el ensamblador, este capítulo muestra los enteros <b>sin etiqueta</b> (un entero es él mismo, no <code>2n + 1</code>); en <code>ceibac</code> cada aritmética lleva la etiqueta de los <a href="11-webassembly.html">capítulos 10 y 11</a>, y un ejercicio la agrega. Con esa salvedad, el ensamblador de <code>sin_divisor</code> al que se llega es este:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">sin_divisor:            # a0 = n, a1 = d</span>
+<span class="ln">.B1:</span>
+<span class="ln">    mul  t0, a1, a1     # t1 = d * d</span>
+<span class="ln">    blt  a0, t0, .B2    # t2 = t1 &gt; n; si t2 ir B2</span>
+<span class="ln">    rem  t0, a0, a1     # t3 = n % d</span>
+<span class="ln">    bnez t0, .B5        # t4 = t3 == 0; si t4 ir B4 sino B5</span>
+<span class="ln">    li   a0, 0          # B4: ret false</span>
+<span class="ln">    ret</span>
+<span class="ln">.B5:</span>
+<span class="ln">    addi a1, a1, 1      # d = d + 1</span>
+<span class="ln">    j    .B1</span>
+<span class="ln">.B2:</span>
+<span class="ln">    li   a0, 1          # ret true</span>
+<span class="ln">    ret</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Son 10 instrucciones y 6 por vuelta del ciclo (<code>mul</code>, <code>blt</code>, <code>rem</code>, <code>bnez</code>, <code>addi</code>, <code>j</code>). Antes de llegar ahí hay que ver cómo se decide cada línea. La figura muestra los dos pasos principales sobre un trozo del ciclo: seis instrucciones de RI pasan a cuatro de máquina, y los virtuales pasan a registros físicos.</p></div><figure class="fig fig-flujo" id="12-diagrama-1"><div class="lienzo"><svg viewBox="0 0 900 470" style="min-width:900px" role="img" aria-label="Tres versiones del mismo trozo de sin_divisor. A la izquierda, seis instrucciones de código intermedio con temporales. Después de la selección de instrucciones quedan cuatro instrucciones de RISC-V con registros virtuales, porque comparar y saltar es una sola instrucción, blt, y comparar con cero y saltar es bnez. Después de la asignación de registros, los virtuales se reemplazan por los registros físicos t0, a0 y a1. Abajo, los registros de RISC-V agrupados en argumentos a0 a a7, temporales t0 a t6, guardados s0 a s11, y ra y sp.">
+<defs><marker id="c12diagrama1-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="22" class="t t-xs t-b k-red" text-anchor="start">DE LA RI A RISC-V: LO QUE DECIDE EL FONDO DEL COMPILADOR (sin_divisor, enteros sin etiqueta)</text>
+<rect x="10" y="44" width="240" height="190" rx="7" class="caja"/>
+<rect x="10" y="44" width="240" height="26" rx="7" class="c-red"/>
+<text x="130" y="62" class="t t-b t-s" text-anchor="middle">Código intermedio (RI)</text>
+<text x="24" y="96" class="t t-mono " text-anchor="start" style="font-size:11px">t1 = d * d</text>
+<text x="24" y="115" class="t t-mono " text-anchor="start" style="font-size:11px">t2 = t1 &gt; n</text>
+<text x="24" y="134" class="t t-mono " text-anchor="start" style="font-size:11px">si t2 ir B2 sino B3</text>
+<text x="24" y="153" class="t t-mono " text-anchor="start" style="font-size:11px">t3 = n % d</text>
+<text x="24" y="172" class="t t-mono " text-anchor="start" style="font-size:11px">t4 = t3 == 0</text>
+<text x="24" y="191" class="t t-mono " text-anchor="start" style="font-size:11px">si t4 ir B4 sino B5</text>
+<text x="130" y="222" class="t t-s t-m" text-anchor="middle">variables ilimitadas</text>
+<rect x="330" y="44" width="240" height="190" rx="7" class="caja"/>
+<rect x="330" y="44" width="240" height="26" rx="7" class="c-tra"/>
+<text x="450" y="62" class="t t-b t-s" text-anchor="middle">Instrucciones, registros virtuales</text>
+<text x="344" y="96" class="t t-mono " text-anchor="start" style="font-size:11px">mul  v1, d, d</text>
+<text x="344" y="115" class="t t-mono " text-anchor="start" style="font-size:11px">blt  n, v1, B2</text>
+<text x="344" y="134" class="t t-mono " text-anchor="start" style="font-size:11px">rem  v2, n, d</text>
+<text x="344" y="153" class="t t-mono " text-anchor="start" style="font-size:11px">bnez v2, B5</text>
+<text x="450" y="222" class="t t-s t-m" text-anchor="middle">v1, v2: infinitos virtuales</text>
+<rect x="650" y="44" width="240" height="190" rx="7" class="caja"/>
+<rect x="650" y="44" width="240" height="26" rx="7" class="c-enl"/>
+<text x="770" y="62" class="t t-b t-s" text-anchor="middle">RISC-V RV64, registros físicos</text>
+<text x="664" y="96" class="t t-mono " text-anchor="start" style="font-size:11px">mul  t0, a1, a1</text>
+<text x="664" y="115" class="t t-mono " text-anchor="start" style="font-size:11px">blt  a0, t0, B2</text>
+<text x="664" y="134" class="t t-mono " text-anchor="start" style="font-size:11px">rem  t0, a0, a1</text>
+<text x="664" y="153" class="t t-mono " text-anchor="start" style="font-size:11px">bnez t0, B5</text>
+<text x="770" y="222" class="t t-s t-m" text-anchor="middle">n en a0, d en a1: los argumentos</text>
+<path d="M252 140L328 140" class="ln" marker-end="url(#c12diagrama1-m)"/>
+<text x="290" y="128" class="t t-s t-b k-tra" text-anchor="middle">1. selección</text>
+<text x="290" y="160" class="t t-s t-m" text-anchor="middle">6 → 4</text>
+<path d="M572 140L648 140" class="ln" marker-end="url(#c12diagrama1-m)"/>
+<text x="610" y="128" class="t t-s t-b k-enl" text-anchor="middle">2. registros</text>
+<text x="610" y="160" class="t t-s t-m" text-anchor="middle">k = 3</text>
+<text x="14" y="262" class="t t-xs t-b k-red" text-anchor="start">QUÉ HACE CADA PASO</text>
+<text x="14" y="284" class="t t-s t-b k-tra" text-anchor="start">Selección de instrucciones</text>
+<text x="200" y="284" class="t t-s" text-anchor="start">cubre el código con instrucciones de la máquina: «comparar y saltar» (t2 y si) se vuelve un solo blt.</text>
+<text x="14" y="304" class="t t-s t-b k-fis" text-anchor="start">Planificación</text>
+<text x="200" y="304" class="t t-s" text-anchor="start">ordena las instrucciones para esconder la latencia de mul y rem sin cambiar el resultado.</text>
+<text x="14" y="324" class="t t-s t-b k-enl" text-anchor="start">Asignación de registros</text>
+<text x="200" y="324" class="t t-s" text-anchor="start">colorea el grafo de interferencia: t1, t2, t3 y t4 comparten t0; lo que no cabe va a la pila.</text>
+<text x="14" y="344" class="t t-s t-b k-apl" text-anchor="start">Convención de llamada</text>
+<text x="200" y="344" class="t t-s" text-anchor="start">fija dónde van los argumentos (a0, a1), el resultado (a0) y qué registros guarda cada quién.</text>
+<text x="14" y="388" class="t t-xs t-b k-red" text-anchor="start">LOS 32 REGISTROS ENTEROS DE RISC-V, POR PAPEL</text>
+<rect x="14" y="398" width="150" height="62" rx="7" class="c-red"/>
+<text x="89.0" y="418" class="t t-b" text-anchor="middle">a0–a7</text>
+<text x="89.0" y="434" class="t t-s" text-anchor="middle">argumentos y resultado</text>
+<text x="89.0" y="450" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">los guarda quien llama</text>
+<rect x="174" y="398" width="150" height="62" rx="7" class="c-fis"/>
+<text x="249.0" y="418" class="t t-b" text-anchor="middle">t0–t6</text>
+<text x="249.0" y="434" class="t t-s" text-anchor="middle">temporales</text>
+<text x="249.0" y="450" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">los guarda quien llama</text>
+<rect x="334" y="398" width="150" height="62" rx="7" class="c-enl"/>
+<text x="409.0" y="418" class="t t-b" text-anchor="middle">s0–s11</text>
+<text x="409.0" y="434" class="t t-s" text-anchor="middle">guardados</text>
+<text x="409.0" y="450" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">los guarda el llamado</text>
+<rect x="494" y="398" width="112" height="62" rx="7" class="c-tra"/>
+<text x="550.0" y="418" class="t t-b" text-anchor="middle">ra</text>
+<text x="550.0" y="434" class="t t-s" text-anchor="middle">dirección de retorno</text>
+<text x="550.0" y="450" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">la guarda quien llama</text>
+<rect x="614" y="398" width="112" height="62" rx="7" class="c-apl"/>
+<text x="670.0" y="418" class="t t-b" text-anchor="middle">sp</text>
+<text x="670.0" y="434" class="t t-s" text-anchor="middle">puntero de pila</text>
+<text x="670.0" y="450" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">preserva el llamado</text>
+<rect x="734" y="398" width="150" height="62" rx="7" class="caja"/>
+<text x="809.0" y="418" class="t t-b" text-anchor="middle">zero, gp, tp</text>
+<text x="809.0" y="434" class="t t-s" text-anchor="middle">cero fijo y reservados</text>
+<text x="809.0" y="450" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">no se asignan</text>
+</svg></div><figcaption><b>De la RI a RISC-V.</b> El mismo trozo de <code>sin_divisor</code> en tres momentos: código intermedio con temporales; después de elegir instrucciones, con registros virtuales (<code>v1</code>, <code>v2</code>), donde comparar y saltar se fundió en una sola instrucción; y con los registros físicos que decidió la asignación. Abajo, los registros de RV64 por papel: argumentos, temporales, guardados y especiales.</figcaption></figure><div class="prose"><p>La tabla da la traducción habitual de cada instrucción de la RI. <code>mul</code>, <code>div</code> y <code>rem</code> pertenecen a la extensión M (multiplicación y división): vienen en RV64IM y en <code>rv64gc</code>, pero no en el RV64I base. Los punteros de Ceiba apuntan al primer campo del bloque (capítulos 10 y 13), así que <code>campo xs, i</code> es una carga con desplazamiento <code>8·i</code>:</p><div class="tbl"><table><thead><tr><th>Instrucción de la RI</th><th>RISC-V RV64</th></tr></thead><tbody><tr><td><code>x = y + z</code>, <code>x = y - z</code>, <code>x = y * z</code></td><td><code>add</code>, <code>sub</code>, <code>mul</code></td></tr><tr><td><code>x = y + 5</code></td><td><code>addi x, y, 5</code> (el literal cabe en 12 bits)</td></tr><tr><td><code>x = y / z</code>, <code>x = y % z</code></td><td><code>div</code>, <code>rem</code></td></tr><tr><td><code>x = y &lt; z</code></td><td><code>slt x, y, z</code></td></tr><tr><td><code>si t ir Bi sino Bj</code></td><td><code>bnez t, Bi</code> y, si Bj no sigue, <code>j Bj</code></td></tr><tr><td><code>x = campo xs, i</code></td><td><code>ld x, 8*i(xs)</code></td></tr><tr><td><code>x = cons y, z</code></td><td>reservar 24 bytes, escribir cabecera, <code>sd y</code>, <code>sd z</code></td></tr><tr><td><code>x = llamar f(a, b)</code></td><td>argumentos en <code>a0</code>, <code>a1</code>; <code>call f</code>; resultado en <code>a0</code></td></tr></tbody></table></div></div></section>
+<section><h2>Selección de instrucciones por cobertura de árboles: <i>maximal munch</i> y programación dinámica</h2><div class="analogia"><b>Imagínalo así</b><p>Cubrir un piso con baldosas de varios tamaños y precios. Las grandes salen más baratas por metro, pero a veces una baldosa grande y cara obliga a rellenar un hueco raro con otras tres, y habría salido mejor con baldosas medianas. Elegir la mayor baldosa que cabe, siempre, es un método rápido. Probar las combinaciones para cada rincón y quedarse con la más barata es otro, que cuesta más pero no se equivoca.</p></div><div class="prose"><p>Una expresión del programa es un <b>árbol</b>: los operadores son nodos internos y las variables y constantes son hojas. Una instrucción de la máquina implementa un <b>patrón</b> (<i>tile</i>, «baldosa»): un trozo de árbol con un <b>costo</b>. <code>add</code> cubre un nodo <code>ADD</code> con dos hijos en registros; <code>addi</code>, un <code>ADD</code> cuyo hijo derecho es una constante pequeña; <code>ld</code> con desplazamiento cubre tres nodos de una vez, <code>MEM(ADD(r, c))</code>. Una <b>cobertura</b> (<i>tiling</i>) es un conjunto de patrones que cubre cada nodo exactamente una vez, y su costo es la suma de los de sus patrones. En una máquina cuyas instrucciones se pueden cobrar por número o por latencia, la mejor cobertura es la de menor costo.</p><p>La figura cubre <code>M[p + 8] + x * 4</code> (leer de memoria en <code>p + 8</code> y sumarle <code>x</code> por cuatro) con una máquina de juguete que tiene una instrucción compuesta cara, <code>addm</code>, «suma lo que hay en memoria».</p></div><figure class="fig fig-comparacion" id="12-diagrama-2"><div class="lienzo"><svg viewBox="0 0 900 470" style="min-width:900px" role="img" aria-label="Dos coberturas del árbol de la expresión M[p + 8] + x * 4. A la izquierda, maximal munch con una instrucción compuesta cara llamada addm: elige el patrón más grande en la raíz, cubre la suma y la lectura de memoria con addm, que cuesta 3, y deja la suma p más 8 y la multiplicación por 4 para addi y slli, costo total 5. A la derecha, la programación dinámica compara los costos de cada subárbol y elige add en la raíz, ld con desplazamiento 8 para la lectura y slli para multiplicar por cuatro, costo total 3.">
+<defs><marker id="c12diagrama2-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="22" class="t t-xs t-b k-red" text-anchor="start">CUBRIR UN ÁRBOL: M[p + 8] + x * 4 CON dos estrategias (la máquina de juguete de la sección)</text>
+<rect x="10" y="40" width="430" height="410" rx="7" class="caja"/>
+<text x="225" y="62" class="t t-b" text-anchor="middle">Maximal munch (arriba abajo, el patrón mayor)</text>
+<path d="M225 115L130 155" class="ln"/>
+<path d="M225 115L320 155" class="ln"/>
+<path d="M130 185L130 225" class="ln"/>
+<path d="M320 185L280 225" class="ln"/>
+<path d="M320 185L360 225" class="ln"/>
+<path d="M130 255L95 295" class="ln"/>
+<path d="M130 255L165 295" class="ln"/>
+<rect x="207" y="85" width="36" height="30" rx="6" class="c-apl"/>
+<text x="225" y="105" class="t t-b t-mono" text-anchor="middle">+</text>
+<rect x="112" y="155" width="36" height="30" rx="6" class="c-apl"/>
+<text x="130" y="175" class="t t-b t-mono" text-anchor="middle">M</text>
+<rect x="302" y="155" width="36" height="30" rx="6" class="c-fis"/>
+<text x="320" y="175" class="t t-b t-mono" text-anchor="middle">×</text>
+<rect x="112" y="225" width="36" height="30" rx="6" class="c-enl"/>
+<text x="130" y="245" class="t t-b t-mono" text-anchor="middle">+</text>
+<rect x="262" y="225" width="36" height="30" rx="15" class="caja"/>
+<text x="280" y="245" class="t t-b t-mono" text-anchor="middle">x</text>
+<rect x="342" y="225" width="36" height="30" rx="6" class="c-fis"/>
+<text x="360" y="245" class="t t-b t-mono" text-anchor="middle">4</text>
+<rect x="77" y="295" width="36" height="30" rx="15" class="caja"/>
+<text x="95" y="315" class="t t-b t-mono" text-anchor="middle">p</text>
+<rect x="147" y="295" width="36" height="30" rx="6" class="c-enl"/>
+<text x="165" y="315" class="t t-b t-mono" text-anchor="middle">8</text>
+<text x="30" y="360" class="t t-mono k-fis" text-anchor="start" style="font-size:11px">slli v1, x, 2          ; costo 1</text>
+<text x="30" y="378" class="t t-mono k-enl" text-anchor="start" style="font-size:11px">addi v2, p, 8          ; costo 1</text>
+<text x="30" y="396" class="t t-mono k-apl" text-anchor="start" style="font-size:11px">addm v3, v1, (v2)     ; costo 3</text>
+<text x="225" y="442" class="t t-b k-apl" text-anchor="middle">costo total 5</text>
+<rect x="460" y="40" width="430" height="410" rx="7" class="caja"/>
+<text x="675" y="62" class="t t-b" text-anchor="middle">Programación dinámica (abajo arriba, el mínimo)</text>
+<path d="M675 115L580 155" class="ln"/>
+<path d="M675 115L770 155" class="ln"/>
+<path d="M580 185L580 225" class="ln"/>
+<path d="M770 185L730 225" class="ln"/>
+<path d="M770 185L810 225" class="ln"/>
+<path d="M580 255L545 295" class="ln"/>
+<path d="M580 255L615 295" class="ln"/>
+<rect x="657" y="85" width="36" height="30" rx="6" class="c-red"/>
+<text x="675" y="105" class="t t-b t-mono" text-anchor="middle">+</text>
+<rect x="562" y="155" width="36" height="30" rx="6" class="c-enl"/>
+<text x="580" y="175" class="t t-b t-mono" text-anchor="middle">M</text>
+<rect x="752" y="155" width="36" height="30" rx="6" class="c-fis"/>
+<text x="770" y="175" class="t t-b t-mono" text-anchor="middle">×</text>
+<rect x="562" y="225" width="36" height="30" rx="6" class="c-enl"/>
+<text x="580" y="245" class="t t-b t-mono" text-anchor="middle">+</text>
+<rect x="712" y="225" width="36" height="30" rx="15" class="caja"/>
+<text x="730" y="245" class="t t-b t-mono" text-anchor="middle">x</text>
+<rect x="792" y="225" width="36" height="30" rx="6" class="c-fis"/>
+<text x="810" y="245" class="t t-b t-mono" text-anchor="middle">4</text>
+<rect x="527" y="295" width="36" height="30" rx="15" class="caja"/>
+<text x="545" y="315" class="t t-b t-mono" text-anchor="middle">p</text>
+<rect x="597" y="295" width="36" height="30" rx="6" class="c-enl"/>
+<text x="615" y="315" class="t t-b t-mono" text-anchor="middle">8</text>
+<text x="480" y="360" class="t t-mono k-enl" text-anchor="start" style="font-size:11px">ld   v1, 8(p)         ; costo 1</text>
+<text x="480" y="378" class="t t-mono k-fis" text-anchor="start" style="font-size:11px">slli v2, x, 2          ; costo 1</text>
+<text x="480" y="396" class="t t-mono k-red" text-anchor="start" style="font-size:11px">add  v3, v1, v2      ; costo 1</text>
+<text x="675" y="442" class="t t-b k-enl" text-anchor="middle">costo total 3</text>
+<text x="14" y="466" class="t t-s t-m" text-anchor="start">Cada color es una instrucción. p y x ya están en registros (costo 0). addm es una instrucción compuesta cara «suma el contenido de memoria», de juguete.</text>
+</svg></div><figcaption><b>Dos coberturas del mismo árbol.</b> A la izquierda, <i>maximal munch</i>: en la raíz elige el patrón que cubre más nodos, <code>addm</code> (cuesta 3), y deja la suma y el producto a <code>addi</code> y <code>slli</code>: costo 5. A la derecha, la programación dinámica: compara y elige <code>add</code> en la raíz, <code>ld</code> con desplazamiento para la lectura y <code>slli</code> para <code>x * 4</code>: costo 3. Cada color es una instrucción.</figcaption></figure><div class="prose"><h3>Maximal munch: de arriba abajo, lo más grande</h3><p>El algoritmo <b>maximal munch</b> («el bocado máximo») baja desde la raíz: de todos los patrones que casan en el nodo, <b>elige el que cubre más nodos</b> (si empatan, el de menor costo) y repite con los subárboles que queden descubiertos. Es lineal en el tamaño del árbol y fácil de escribir a mano, y por eso lo usan los generadores sencillos, <code>ceibac</code> incluido. Casi siempre da buen código: en RISC-V el patrón más grande suele ser también el más barato. Pero es una decisión <b>local</b>: no mira cuánto cuesta lo que deja sin cubrir.</p><h3>Programación dinámica: de abajo arriba, el mínimo</h3><p>La alternativa es calcular, para <b>cada nodo</b> <span class="math">v</span>, el costo <span class="math">C(v)</span> de la mejor cobertura de su subárbol, desde las hojas hacia la raíz. Si un patrón <span class="math">p</span> casa en <span class="math">v</span> y deja los subárboles <span class="math">v_1, \dots, v_m</span> sin cubrir (sus «agujeros»), entonces</p><div class="math-display">C(v) = \min_{p \text{ casa en } v}\Bigl(\text{costo}(p) + \sum_{i=1}^{m} C(v_i)\Bigr), \qquad C(\text{registro}) = 0.</div><p>Es la idea de Aho y Johnson (1976), de los generadores <code>Twig</code> y <code>BURG</code> y de <code>iburg</code> (Fraser, Hanson y Proebsting, 1992):</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">function cubrir(n: Nodo, patrones: Patron[]): Cobertura {</span>
+<span class="ln">  const memo = new Map&lt;Nodo, Cobertura&gt;();</span>
+<span class="ln">  const mejor = (v: Nodo): Cobertura =&gt; {</span>
+<span class="ln">    if (v.op === "REG") return { costo: 0, patron: null, huecos: [] };</span>
+<span class="ln">    let res: Cobertura | undefined = memo.get(v);</span>
+<span class="ln">    if (res) return res;</span>
+<span class="ln">    for (const p of patrones) {</span>
+<span class="ln">      const huecos = casar(p, v);                    // subárboles que el patrón deja en registros</span>
+<span class="ln">      if (!huecos) continue;</span>
+<span class="ln">      const costo = p.costo + huecos.reduce((s, h) =&gt; s + mejor(h).costo, 0);</span>
+<span class="ln">      if (!res || costo &lt; res.costo) res = { costo, patron: p, huecos };</span>
+<span class="ln">    }</span>
+<span class="ln">    memo.set(v, res!);</span>
+<span class="ln">    return res!;</span>
+<span class="ln">  };</span>
+<span class="ln">  return mejor(n);</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div></div><div class="enunciado enunciado-teorema" id="c12-teo-cobertura"><p class="enunciado-t"><b>Teorema 12.1</b> <span class="nombre">(la programación dinámica da la cobertura óptima de un árbol)</span></p><p>Para un árbol y un conjunto de patrones tales que algún patrón casa en cada nodo, el algoritmo anterior devuelve una cobertura de costo mínimo, en tiempo <span class="math">O(n \cdot |P| \cdot t)</span> con <span class="math">n</span> nodos, <span class="math">|P|</span> patrones y <span class="math">t</span> el tamaño máximo de un patrón.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c12-teo-cobertura">Teorema 12.1</a></summary><p>Por inducción sobre la altura de <span class="math">v</span>. Una hoja que es un registro cuesta 0 y no hay nada que cubrir. Sea <span class="math">v</span> interno y <span class="math">\mathcal{T}</span> una cobertura óptima de su subárbol. Su patrón en la raíz, <span class="math">p^*</span>, casa en <span class="math">v</span> y deja los agujeros <span class="math">v_1, \dots, v_m</span>; el resto de <span class="math">\mathcal{T}</span> cubre cada <span class="math">v_i</span> por separado, sin compartir nada entre agujeros distintos, así que su costo es <span class="math">\text{costo}(p^*) + \sum_i \text{costo}(\mathcal{T}_i)</span>, con <span class="math">\mathcal{T}_i</span> una cobertura de <span class="math">v_i</span>. Por la hipótesis, <span class="math">C(v_i)</span> es el mínimo de esas coberturas, luego <span class="math">\text{costo}(\mathcal{T}) \ge \text{costo}(p^*) + \sum_i C(v_i)</span>, que es el valor que el algoritmo considera para <span class="math">p^*</span>; el mínimo sobre todos los patrones no puede ser mayor. Y el algoritmo construye una cobertura de ese costo. Cada nodo se calcula una vez y casar un patrón cuesta <span class="math">O(t)</span>. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>La demostración usa que los agujeros son <b>independientes</b>: eso solo es cierto en un árbol. Si una subexpresión se comparte (un <b>DAG</b>, grafo dirigido sin ciclos: <i>directed acyclic graph</i>), cubrirla una vez para dos usos ya no se descompone y el problema de la cobertura óptima es NP-completo (<i>NP-complete</i>: no se conoce un algoritmo rápido para todos los casos); los compiladores lo resuelven con heurísticas. LLVM (la infraestructura de compiladores del <a href="14-jit-y-llvm.html">capítulo 14</a>) trabaja sobre un DAG por bloque (<code>SelectionDAG</code>, con los patrones escritos en <code>TableGen</code>, el lenguaje de descripción de máquinas de LLVM) y desde hace años desarrolla una versión por pasos, <i>GlobalISel</i> (<i>global instruction selection</i>); <code>gcc</code> usa descripciones de máquina con patrones. <code>ceibac</code> parte el código de tres direcciones en árboles: un temporal que se usa una sola vez se pega como hijo de su único uso, y los que se usan varias veces quedan en un registro.</p></div><div class="lab" id="12-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Cubre un árbol de expresiones con patrones de instrucciones y compara el costo de <i>maximal munch</i> con el óptimo</h3></div><p class="hint">Escribe una expresión o elige una de la lista. El laboratorio dibuja el árbol dos veces, pintando con un color cada instrucción que lo cubre, y lista el ensamblador de cada cobertura. Cambia el costo de cada patrón, apaga alguno, o enciende la extensión Zba (<i>address generation</i>: instrucciones que desplazan y suman en una) y la instrucción compuesta cara <code>addm</code>: con ella, <i>maximal munch</i> paga de más en <code>M[p + 8] + x * 4</code>.</p><style>
+[id="12-lab-2"] .l122-tit{font:700 .72rem var(--f-display);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+[id="12-lab-2"] .l122-e{font:500 .95rem var(--f-mono);width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+[id="12-lab-2"] .l122-dos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+[id="12-lab-2"] .l122-caja{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;display:grid;gap:6px;min-width:0}
+[id="12-lab-2"] .l122-caja h4{margin:0;font:700 .85rem var(--f-display)}
+[id="12-lab-2"] .l122-lienzo{overflow:auto}
+[id="12-lab-2"] .l122-lienzo svg{display:block;width:100%;height:auto;min-width:230px}
+[id="12-lab-2"] .l122-asm{font:500 .8rem/1.5 var(--f-mono);margin:0;white-space:pre;overflow:auto;background:var(--paper);border-radius:6px;padding:6px 8px}
+[id="12-lab-2"] .l122-tab{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--card);max-height:300px}
+[id="12-lab-2"] .l122-tab table{border-collapse:collapse;width:100%;font:500 .8rem var(--f-mono)}
+[id="12-lab-2"] .l122-tab th,[id="12-lab-2"] .l122-tab td{padding:3px 8px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+[id="12-lab-2"] .l122-tab th{font:700 .7rem var(--f-display);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+[id="12-lab-2"] .l122-tab input[type=number]{width:3.2rem;font:600 .8rem var(--f-mono);padding:2px 4px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink)}
+[id="12-lab-2"] .l122-nd{stroke-width:1.6}
+[id="12-lab-2"] .l122-txt{font:600 12px var(--f-mono);fill:var(--ink);text-anchor:middle;dominant-baseline:central;pointer-events:none}
+[id="12-lab-2"] .l122-ar{stroke:var(--muted);stroke-width:1.4;fill:none}
+[id="12-lab-2"] .l122-chips{display:flex;flex-wrap:wrap;gap:6px}
+[id="12-lab-2"] .l122-chips button{font:600 .8rem var(--f-mono);padding:5px 9px}
+@media (max-width:760px){[id="12-lab-2"] .l122-dos{grid-template-columns:minmax(0,1fr)}}
+</style>
+<div class="l122-tit">La expresión (un árbol: <code>+ - * &lt;&lt;</code>, enteros, variables que ya están en un registro y <code>M[…]</code>, que lee la memoria)</div>
+<input class="l122-e" id="l122-e" type="text" spellcheck="false" autocomplete="off" aria-label="Expresión">
+<div class="l122-chips" id="l122-ch" aria-label="Expresiones de ejemplo"></div>
+<div class="l122-tit">Patrones de instrucciones disponibles y su costo (cámbialos)</div>
+<div class="l122-tab" id="l122-tab"></div>
+<div class="l122-dos">
+  <div class="l122-caja"><h4>Maximal munch (de arriba abajo, el patrón más grande)</h4>
+    <div class="l122-lienzo" id="l122-v1"></div><pre class="l122-asm" id="l122-a1"></pre></div>
+  <div class="l122-caja"><h4>Óptimo (programación dinámica, de abajo arriba)</h4>
+    <div class="l122-lienzo" id="l122-v2"></div><pre class="l122-asm" id="l122-a2"></pre></div>
+</div>
+<div class="readout texto" id="l122-out" aria-live="polite"><span></span></div>
+<p class="hint">Cada color es una instrucción: cubre los nodos que pinta. Con el RISC-V de base, <i>maximal munch</i> y el óptimo coinciden. Activa la instrucción compuesta cara <code>addm</code> y usa <code>M[p + 8] + x * 4</code>: el patrón más grande ya no es el más barato. Apaga <code>slli*</code> y mira cómo <code>x * 8</code> deja de ser un desplazamiento y pasa a <code>mul</code>; con <code>x * 3</code> no hay desplazamiento posible, y subir el costo de <code>mul</code> a 6 solo sube el total.</p></div><div class="practica"><div class="practica-title"><span class="tag">En el navegador</span><h3>Mira cómo clang y gcc cubren la misma expresión en RISC-V</h3></div><p>Los compiladores de verdad hacen esta cobertura con cientos de patrones. Necesitas un navegador y conexión; no hay que registrarse.</p><ol class="steps"><li><span>Abre <code>https://godbolt.org/</code> y elige el lenguaje <b>C</b>.</span></li><li><span>Borra el editor y escribe:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">long f(long *p, long x) {</span>
+<span class="ln">    return p[1] + x * 4;</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="3" style="counter-reset:st 2"><li><span>En el panel del compilador elige <b>RISC-V (64-bits) gcc (trunk)</b> y escribe <code>-O2</code> en las opciones.</span></li><li><span>Cambia el compilador por <b>RISC-V rv64gc clang (trunk)</b> y mira la salida.</span></li><li><span>Agrega a las opciones de gcc <code>-march=rv64gc_zba</code> y vuelve a mirar.</span></li><li><span>Cambia el compilador por <b>x86-64 gcc (trunk)</b> con <code>-O2</code>.</span></li></ol><p><b>Qué observar:</b> <code>p[1]</code> es la lectura de memoria en <code>p + 8</code>, y gcc la cubre con <b>una sola</b> carga, <code>ld a0,8(a0)</code>, que absorbe la suma de la dirección (el patrón de tres nodos del capítulo). <code>x * 4</code> no usa <code>mul</code>: es un desplazamiento, <code>slli a1,a1,2</code>, y después un <code>add</code>. Con la extensión <code>Zba</code> desaparecen dos instrucciones y aparece <code>sh2add a0,a1,a0</code>, que desplaza y suma en una sola: el patrón <code>ADD(SHL(r, 2), r)</code>. En x86-64, <code>leaq (%rax,%rsi,4), %rax</code> cubre la suma y la multiplicación por cuatro con <b>un</b> patrón, porque la dirección efectiva de x86 ya los incluye. Los nombres de los registros pueden variar entre versiones.</p></div></section>
+<section><h2>Rangos de vida y el grafo de interferencia</h2><div class="prose"><p>La asignación necesita saber <b>cuándo</b> necesita guardarse cada variable. Una variable está <b>viva</b> (<i>live</i>) en un punto del programa si su valor actual se va a leer más adelante por algún camino; el análisis de variables vivas es el del <a href="08-analisis-de-flujo-de-datos.html">capítulo 8</a> (hacia atrás, hasta el punto fijo). Los puntos donde una variable está viva forman su <b>rango de vida</b> (<i>live range</i>). En <code>sin_divisor</code>, <code>n</code> y <code>d</code> viven todo el ciclo, porque la arista de retorno de B5 a B1 las lleva a la vuelta siguiente (el análisis converge en 3 pasadas); cada temporal vive solo de su definición a su único uso.</p></div><div class="enunciado enunciado-definicion" id="c12-def-interferencia"><p class="enunciado-t"><b>Definición 12.2</b> <span class="nombre">(interferencia)</span></p><p>Dos variables <b>interfieren</b> (<i>interfere</i>) si una se define en un punto donde la otra está viva, salvo que la definición sea una copia entre ellas. El <b>grafo de interferencia</b> (<i>interference graph</i>) tiene una variable por vértice y una arista por cada par que interfiere. Dos variables que no interfieren pueden compartir un registro.</p></div><figure class="fig fig-esquema" id="12-diagrama-3"><div class="lienzo"><svg viewBox="0 0 900 400" style="min-width:900px" role="img" aria-label="Rangos de vida y grafo de interferencia de sin_divisor. A la izquierda, seis barras horizontales sobre once posiciones de instrucción: n y d viven todo el ciclo, de la posición 0 a la 10; t1 vive de la 1 a la 2, t2 de la 2 a la 3, t3 de la 5 a la 6 y t4 de la 6 a la 7. A la derecha, el grafo de interferencia: n y d están unidos entre sí y cada uno a los cuatro temporales; los temporales no se unen entre sí. Las aristas son nueve.">
+<defs><marker id="c12diagrama3-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="22" class="t t-xs t-b k-red" text-anchor="start">RANGOS DE VIDA E INTERFERENCIA DE sin_divisor</text>
+<text x="14" y="52" class="t t-s t-m" text-anchor="start">Posiciones en el orden lineal de los bloques B0 a B5</text>
+<text x="108.0" y="72" class="t t-s t-m t-mono" text-anchor="middle">0</text>
+<path d="M90 80L90 300" class="vida"/>
+<text x="144.0" y="72" class="t t-s t-m t-mono" text-anchor="middle">1</text>
+<path d="M126 80L126 300" class="vida"/>
+<text x="180.0" y="72" class="t t-s t-m t-mono" text-anchor="middle">2</text>
+<path d="M162 80L162 300" class="vida"/>
+<text x="216.0" y="72" class="t t-s t-m t-mono" text-anchor="middle">3</text>
+<path d="M198 80L198 300" class="vida"/>
+<text x="252.0" y="72" class="t t-s t-m t-mono" text-anchor="middle">4</text>
+<path d="M234 80L234 300" class="vida"/>
+<text x="288.0" y="72" class="t t-s t-m t-mono" text-anchor="middle">5</text>
+<path d="M270 80L270 300" class="vida"/>
+<text x="324.0" y="72" class="t t-s t-m t-mono" text-anchor="middle">6</text>
+<path d="M306 80L306 300" class="vida"/>
+<text x="360.0" y="72" class="t t-s t-m t-mono" text-anchor="middle">7</text>
+<path d="M342 80L342 300" class="vida"/>
+<text x="396.0" y="72" class="t t-s t-m t-mono" text-anchor="middle">8</text>
+<path d="M378 80L378 300" class="vida"/>
+<text x="432.0" y="72" class="t t-s t-m t-mono" text-anchor="middle">9</text>
+<path d="M414 80L414 300" class="vida"/>
+<text x="468.0" y="72" class="t t-s t-m t-mono" text-anchor="middle">10</text>
+<path d="M450 80L450 300" class="vida"/>
+<path d="M486 80L486 300" class="vida"/>
+<text x="14" y="110" class="t t-mono t-b" text-anchor="start" style="font-size:13px">n</text>
+<rect x="108.0" y="92" width="360" height="24" rx="5" class="c-red"/>
+<text x="14" y="144" class="t t-mono t-b" text-anchor="start" style="font-size:13px">d</text>
+<rect x="108.0" y="126" width="360" height="24" rx="5" class="c-tra"/>
+<text x="14" y="178" class="t t-mono t-b" text-anchor="start" style="font-size:13px">t1</text>
+<rect x="144.0" y="160" width="36" height="24" rx="5" class="c-fis"/>
+<text x="14" y="212" class="t t-mono t-b" text-anchor="start" style="font-size:13px">t2</text>
+<rect x="180.0" y="194" width="36" height="24" rx="5" class="c-fis"/>
+<text x="14" y="246" class="t t-mono t-b" text-anchor="start" style="font-size:13px">t3</text>
+<rect x="288.0" y="228" width="36" height="24" rx="5" class="c-fis"/>
+<text x="14" y="280" class="t t-mono t-b" text-anchor="start" style="font-size:13px">t4</text>
+<rect x="324.0" y="262" width="36" height="24" rx="5" class="c-fis"/>
+<text x="96" y="320" class="t t-mono t-m" style="font-size:9px" transform="rotate(35 96 320)">ir B1</text>
+<text x="132" y="320" class="t t-mono t-m" style="font-size:9px" transform="rotate(35 132 320)">t1=d*d</text>
+<text x="168" y="320" class="t t-mono t-m" style="font-size:9px" transform="rotate(35 168 320)">t2=t1&gt;n</text>
+<text x="204" y="320" class="t t-mono t-m" style="font-size:9px" transform="rotate(35 204 320)">si t2</text>
+<text x="240" y="320" class="t t-mono t-m" style="font-size:9px" transform="rotate(35 240 320)">ret true</text>
+<text x="276" y="320" class="t t-mono t-m" style="font-size:9px" transform="rotate(35 276 320)">t3=n%d</text>
+<text x="312" y="320" class="t t-mono t-m" style="font-size:9px" transform="rotate(35 312 320)">t4=t3==0</text>
+<text x="348" y="320" class="t t-mono t-m" style="font-size:9px" transform="rotate(35 348 320)">si t4</text>
+<text x="384" y="320" class="t t-mono t-m" style="font-size:9px" transform="rotate(35 384 320)">ret false</text>
+<text x="420" y="320" class="t t-mono t-m" style="font-size:9px" transform="rotate(35 420 320)">d=d+1</text>
+<text x="456" y="320" class="t t-mono t-m" style="font-size:9px" transform="rotate(35 456 320)">ir B1</text>
+<text x="14" y="384" class="t t-s" text-anchor="start">n y d cruzan la arista de retorno B5 → B1: por eso viven hasta el final del ciclo (la posición 10).</text>
+<path d="M645 190L755 190" class="ln" style="opacity:.8"/>
+<path d="M645 190L590 85" class="ln" style="opacity:.8"/>
+<path d="M645 190L810 85" class="ln" style="opacity:.8"/>
+<path d="M645 190L590 285" class="ln" style="opacity:.8"/>
+<path d="M645 190L810 285" class="ln" style="opacity:.8"/>
+<path d="M755 190L590 85" class="ln" style="opacity:.8"/>
+<path d="M755 190L810 85" class="ln" style="opacity:.8"/>
+<path d="M755 190L590 285" class="ln" style="opacity:.8"/>
+<path d="M755 190L810 285" class="ln" style="opacity:.8"/>
+<circle cx="645" cy="190" r="22" class="c-red"/>
+<text x="645" y="195" class="t t-b t-mono" text-anchor="middle">n</text>
+<circle cx="755" cy="190" r="22" class="c-tra"/>
+<text x="755" y="195" class="t t-b t-mono" text-anchor="middle">d</text>
+<circle cx="590" cy="85" r="22" class="c-fis"/>
+<text x="590" y="90" class="t t-b t-mono" text-anchor="middle">t1</text>
+<circle cx="810" cy="85" r="22" class="c-fis"/>
+<text x="810" y="90" class="t t-b t-mono" text-anchor="middle">t2</text>
+<circle cx="590" cy="285" r="22" class="c-fis"/>
+<text x="590" y="290" class="t t-b t-mono" text-anchor="middle">t3</text>
+<circle cx="810" cy="285" r="22" class="c-fis"/>
+<text x="810" y="290" class="t t-b t-mono" text-anchor="middle">t4</text>
+<text x="700" y="330" class="t t-s t-b" text-anchor="middle">grado: n = 5, d = 5, cada ti = 2</text>
+<text x="700" y="348" class="t t-s" text-anchor="middle">costo: n 21 · d 51 · cada ti 20 (el ciclo pesa ×10)</text>
+<text x="700" y="366" class="t t-s t-m" text-anchor="middle">9 aristas</text>
+</svg></div><figcaption><b>Rangos de vida e interferencia de <code>sin_divisor</code>.</b> A la izquierda, un rango por variable sobre las posiciones lineales de los bloques: <code>n</code> y <code>d</code> cruzan el ciclo entero y los cuatro temporales viven un instante. A la derecha, el grafo resultante: nueve aristas (<code>n</code>–<code>d</code> y cada una de las dos con <code>t1</code> a <code>t4</code>); los temporales no interfieren entre sí, y por eso podrán compartir registro. Con grados <code>n</code> 5, <code>d</code> 5, cada temporal 2, y costos de derramar 21, 51 y 20.</figcaption></figure><div class="prose"><p>La excepción de las copias importa: en <code>x = y</code>, ambas valen lo mismo justo después, y si no interfieren por otros motivos pueden ocupar el mismo registro y la copia desaparece (se llama <b>coalescencia</b>, <i>coalescing</i>; George y Appel la refinaron en 1996). Tampoco hay que dejar que el grafo se infle con detalles de la máquina: una variable que vive a través de una llamada interfiere con todos los registros que la llamada puede destruir (los <code>t</code> y <code>a</code> de RISC-V), así que solo cabe en un registro guardado <code>s</code> o se derrama; y los parámetros llegan <b>ya coloreados</b> (<code>n</code> en <code>a0</code>, <code>d</code> en <code>a1</code>). Un asignador completo agrega estas aristas; el laboratorio de esta sección no, y en el ciclo de <code>sin_divisor</code>, que no llama a nadie, no hacen falta.</p><p>Hay una razón de fondo para no esperar que el problema sea fácil:</p></div><div class="enunciado enunciado-teorema" id="c12-teo-chaitin"><p class="enunciado-t"><b>Teorema 12.3</b> <span class="nombre">(todo grafo es el grafo de interferencia de algún programa)</span></p><p>Para todo grafo <span class="math">G</span> existe un programa cuyo grafo de interferencia es <span class="math">G</span>.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c12-teo-chaitin">Teorema 12.3</a></summary><p>Dado <span class="math">G = (V, E)</span>, sea una variable por vértice. Para cada arista <span class="math">\{u, v\} \in E</span> se emite <code>u = 1; v = 2; escribir u, v</code>: al definir <code>v</code>, <code>u</code> está viva (se lee después), así que <span class="math">u</span> y <span class="math">v</span> interfieren. Para cada vértice aislado, <code>u = 1; escribir u, u</code>. Fuera del trozo de su arista, cada variable se redefine antes de leerse, por lo que está muerta: dos variables que no comparten arista nunca están vivas a la vez. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>Colorear un grafo con <span class="math">k</span> colores es NP-completo para <span class="math">k \ge 3</span> (la <a href="https://aaramirez.github.io/matematicas-discretas/11-coloracion-y-planaridad.html" target="_blank" rel="noopener">coloración</a> se estudia en <i>Matemáticas discretas</i>), así que asignar registros óptimamente lo es también. Pero los programas en forma <b>SSA</b> (<a href="07-ssa.html">capítulo 7</a>) tienen grafos de interferencia <b>cordales</b> (<i>chordal</i>): sin ciclos largos sin cuerda, y esos se colorean en tiempo polinómico con tantos colores como la mayor clique (Hack, Grund y Goos, 2006). Es una de las razones por las que los compiladores modernos asignan registros sobre SSA.</p></div></section>
+<section><h2>Asignación por coloración de grafos: Chaitin y Briggs</h2><div class="prose"><p>Asignar registros es <b>colorear</b> el grafo con <span class="math">k</span> colores, uno por registro, de modo que dos vértices unidos no compartan color. Gregory Chaitin y sus colegas, en IBM, lo propusieron en 1981 y lo refinaron en 1982. La idea es de Kempe (1879), para el teorema de los cuatro colores:</p></div><div class="enunciado enunciado-teorema" id="c12-teo-kempe"><p class="enunciado-t"><b>Teorema 12.4</b> <span class="nombre">(simplificar: un vértice de grado menor que k se puede dejar para el final)</span></p><p>Si <span class="math">v</span> tiene menos de <span class="math">k</span> vecinos en <span class="math">G</span>, entonces <span class="math">G</span> es <span class="math">k</span>-coloreable si y solo si <span class="math">G - v</span> lo es.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c12-teo-kempe">Teorema 12.4</a></summary><p>Si <span class="math">G</span> es <span class="math">k</span>-coloreable, la misma coloración restringida a <span class="math">G - v</span> sirve. Al revés, dada una coloración de <span class="math">G - v</span> con <span class="math">k</span> colores, los vecinos de <span class="math">v</span> usan a lo sumo <span class="math">\deg(v) &lt; k</span> colores distintos, así que queda al menos uno libre para <span class="math">v</span>. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>De ahí sale el algoritmo en dos fases:</p><ul><li><b>Simplificar</b> (<i>simplify</i>): mientras haya un vértice de grado menor que <span class="math">k</span>, quitarlo del grafo y <b>apilarlo</b>.</li><li><b>Seleccionar</b> (<i>select</i>): desapilar y dar a cada vértice el menor color que no usen sus vecinos ya coloreados.</li></ul></div><div class="enunciado enunciado-teorema" id="c12-teo-seleccionar"><p class="enunciado-t"><b>Teorema 12.5</b> <span class="nombre">(simplificar y seleccionar siempre colorea si simplificar vació el grafo)</span></p><p>Si la fase de simplificar quita todos los vértices, la de seleccionar colorea cada uno con a lo sumo <span class="math">k</span> colores, sin conflicto.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c12-teo-seleccionar">Teorema 12.5</a></summary><p>Por inducción sobre el orden de desapilado. Al desapilar <span class="math">v</span>, los únicos vecinos ya coloreados son los que quedaban en el grafo cuando <span class="math">v</span> se quitó (los que se quitaron antes están más abajo en la pila y se desapilan después). Eran menos de <span class="math">k</span>, así que usan menos de <span class="math">k</span> colores y hay uno libre. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>Con tres registros, <code>sin_divisor</code> se colorea sin tropiezo: la fase de simplificar quita <code>t1</code>, <code>t2</code>, <code>t3</code> (grado 2 &lt; 3), luego <code>n</code> (que ya perdió a los temporales), luego <code>d</code> y <code>t4</code>; al desapilar, <code>t4</code> toma el registro 0, <code>d</code> el 1, <code>n</code> el 2 y <code>t3</code>, <code>t2</code> y <code>t1</code> el 0, porque no se tocan entre sí. Es el listado de arriba, con los colores traducidos a registros: los cuatro temporales comparten <code>t0</code>, y <code>n</code> y <code>d</code> ya llegaban en <code>a0</code> y <code>a1</code>.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">function colorear(g: Grafo, k: number, variante: "chaitin" | "briggs"): Coloracion {</span>
+<span class="ln">  const quedan = new Set(g.nodos);</span>
+<span class="ln">  const grado = (n: string) =&gt; g.adj[n].filter(m =&gt; quedan.has(m)).length;</span>
+<span class="ln">  const pila: { n: string; candidato: boolean }[] = [];</span>
+<span class="ln">  const derramadas: string[] = [];</span>
+<span class="ln">  while (quedan.size &gt; 0) {</span>
+<span class="ln">    let elegido = g.nodos.find(n =&gt; quedan.has(n) &amp;&amp; grado(n) &lt; k);          // simplificar</span>
+<span class="ln">    if (elegido !== undefined) { pila.push({ n: elegido, candidato: false }); quedan.delete(elegido); continue; }</span>
+<span class="ln">    // ninguno es simplificable: el de menor costo / grado</span>
+<span class="ln">    elegido = g.nodos.filter(n =&gt; quedan.has(n)).reduce((a, b) =&gt; g.costo[a] / grado(a) &lt;= g.costo[b] / grado(b) ? a : b);</span>
+<span class="ln">    quedan.delete(elegido);</span>
+<span class="ln">    if (variante === "briggs") pila.push({ n: elegido, candidato: true });  // optimista: se decide al colorear</span>
+<span class="ln">    else derramadas.push(elegido);                                           // Chaitin: se derrama ya</span>
+<span class="ln">  }</span>
+<span class="ln">  const colores: Record&lt;string, number&gt; = {};</span>
+<span class="ln">  while (pila.length &gt; 0) {                                                  // seleccionar</span>
+<span class="ln">    const { n } = pila.pop()!;</span>
+<span class="ln">    const usados = new Set(g.adj[n].filter(m =&gt; colores[m] !== undefined).map(m =&gt; colores[m]));</span>
+<span class="ln">    let c = 0; while (usados.has(c)) c++;</span>
+<span class="ln">    if (c &lt; k) colores[n] = c; else derramadas.push(n);</span>
+<span class="ln">  }</span>
+<span class="ln">  return { colores, derramadas };</span>
+<span class="ln">}</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 23 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div></div><figure class="fig fig-esquema" id="12-diagrama-4"><div class="lienzo"><svg viewBox="0 0 900 480" style="min-width:900px" role="img" aria-label="Coloración del grafo de interferencia de sin_divisor con tres registros y con dos. Con tres: la fase de simplificar quita t1, t2, t3, n, d y t4 en ese orden y los apila; al desapilar, t4 recibe el registro 0, d el 1, n el 2 y t3, t2 y t1 el 0 porque no interfieren entre sí: no hay derrames. Con dos: ningún nodo tiene grado menor que 2 (los temporales tienen grado 2, n y d grado 5), así que el algoritmo elige el de menor cociente costo entre grado, que es n con 4,2; n pasa a la pila y los demás se colorean con dos registros.">
+<defs><marker id="c12diagrama4-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="22" class="t t-xs t-b k-red" text-anchor="start">COLOREAR: CHAITIN Y BRIGGS CON k = 3 Y k = 2 (sin_divisor)</text>
+<rect x="10" y="36" width="430" height="430" rx="7" class="caja"/>
+<text x="225" y="58" class="t t-b" text-anchor="middle">k = 3 registros: sin derrames</text>
+<path d="M160 150L300 150" class="ln" style="opacity:.8"/>
+<path d="M160 150L80 90" class="ln" style="opacity:.8"/>
+<path d="M160 150L370 90" class="ln" style="opacity:.8"/>
+<path d="M160 150L80 215" class="ln" style="opacity:.8"/>
+<path d="M160 150L370 215" class="ln" style="opacity:.8"/>
+<path d="M300 150L80 90" class="ln" style="opacity:.8"/>
+<path d="M300 150L370 90" class="ln" style="opacity:.8"/>
+<path d="M300 150L80 215" class="ln" style="opacity:.8"/>
+<path d="M300 150L370 215" class="ln" style="opacity:.8"/>
+<circle cx="160" cy="150" r="22" class="c-fis"/>
+<text x="160" y="151" class="t t-b t-mono" text-anchor="middle">n</text>
+<text x="160" y="164" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">r2</text>
+<circle cx="300" cy="150" r="22" class="c-enl"/>
+<text x="300" y="151" class="t t-b t-mono" text-anchor="middle">d</text>
+<text x="300" y="164" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">r1</text>
+<circle cx="80" cy="90" r="22" class="c-red"/>
+<text x="80" y="91" class="t t-b t-mono" text-anchor="middle">t1</text>
+<text x="80" y="104" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">r0</text>
+<circle cx="370" cy="90" r="22" class="c-red"/>
+<text x="370" y="91" class="t t-b t-mono" text-anchor="middle">t2</text>
+<text x="370" y="104" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">r0</text>
+<circle cx="80" cy="215" r="22" class="c-red"/>
+<text x="80" y="216" class="t t-b t-mono" text-anchor="middle">t3</text>
+<text x="80" y="229" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">r0</text>
+<circle cx="370" cy="215" r="22" class="c-red"/>
+<text x="370" y="216" class="t t-b t-mono" text-anchor="middle">t4</text>
+<text x="370" y="229" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">r0</text>
+<text x="225" y="262" class="t t-s" text-anchor="middle">Se desapila de derecha a izquierda: t4→r0, d→r1, n→r2, t3, t2, t1→r0.</text>
+<text x="24" y="290" class="t t-xs t-b k-red" text-anchor="start">Pila de simplificar (el primero que salió está abajo)</text>
+<rect x="24" y="300" width="60" height="36" rx="6" class="caja"/>
+<text x="54" y="322" class="t t-b t-mono" text-anchor="middle">t1</text>
+<rect x="90" y="300" width="60" height="36" rx="6" class="caja"/>
+<text x="120" y="322" class="t t-b t-mono" text-anchor="middle">t2</text>
+<rect x="156" y="300" width="60" height="36" rx="6" class="caja"/>
+<text x="186" y="322" class="t t-b t-mono" text-anchor="middle">t3</text>
+<rect x="222" y="300" width="60" height="36" rx="6" class="caja"/>
+<text x="252" y="322" class="t t-b t-mono" text-anchor="middle">n</text>
+<rect x="288" y="300" width="60" height="36" rx="6" class="caja"/>
+<text x="318" y="322" class="t t-b t-mono" text-anchor="middle">d</text>
+<rect x="354" y="300" width="60" height="36" rx="6" class="caja"/>
+<text x="384" y="322" class="t t-b t-mono" text-anchor="middle">t4</text>
+<text x="24" y="356" class="t t-xs t-b k-red" text-anchor="start">Pasos</text>
+<text x="24" y="376" class="t t-s" text-anchor="start">· simplificar t1, t2, t3 (grado 2 &lt; 3)</text>
+<text x="24" y="396" class="t t-s" text-anchor="start">· simplificar n (grado 2 &lt; 3, ya sin los temporales)</text>
+<text x="24" y="416" class="t t-s" text-anchor="start">· simplificar d, luego t4</text>
+<text x="24" y="436" class="t t-s" text-anchor="start">· desapilar: cada uno toma el menor color libre</text>
+<rect x="460" y="36" width="430" height="430" rx="7" class="caja"/>
+<text x="675" y="58" class="t t-b" text-anchor="middle">k = 2 registros: se derrama n</text>
+<path d="M610 150L750 150" class="ln ln-d" style="opacity:.45"/>
+<path d="M610 150L530 90" class="ln ln-d" style="opacity:.45"/>
+<path d="M610 150L820 90" class="ln ln-d" style="opacity:.45"/>
+<path d="M610 150L530 215" class="ln ln-d" style="opacity:.45"/>
+<path d="M610 150L820 215" class="ln ln-d" style="opacity:.45"/>
+<path d="M750 150L530 90" class="ln" style="opacity:.8"/>
+<path d="M750 150L820 90" class="ln" style="opacity:.8"/>
+<path d="M750 150L530 215" class="ln" style="opacity:.8"/>
+<path d="M750 150L820 215" class="ln" style="opacity:.8"/>
+<rect x="588" y="128" width="44" height="44" rx="22" class="caja" stroke-dasharray="5 4" style="stroke:var(--warm);stroke-width:2.4;fill:var(--warm-soft)"/>
+<text x="610" y="154" class="t t-b t-mono" text-anchor="middle">n</text>
+<text x="610" y="167" class="t t-xs k-red" text-anchor="middle" style="fill:var(--warm);letter-spacing:0">pila</text>
+<circle cx="750" cy="150" r="22" class="c-enl"/>
+<text x="750" y="151" class="t t-b t-mono" text-anchor="middle">d</text>
+<text x="750" y="164" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">r1</text>
+<circle cx="530" cy="90" r="22" class="c-red"/>
+<text x="530" y="91" class="t t-b t-mono" text-anchor="middle">t1</text>
+<text x="530" y="104" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">r0</text>
+<circle cx="820" cy="90" r="22" class="c-red"/>
+<text x="820" y="91" class="t t-b t-mono" text-anchor="middle">t2</text>
+<text x="820" y="104" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">r0</text>
+<circle cx="530" cy="215" r="22" class="c-red"/>
+<text x="530" y="216" class="t t-b t-mono" text-anchor="middle">t3</text>
+<text x="530" y="229" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">r0</text>
+<circle cx="820" cy="215" r="22" class="c-red"/>
+<text x="820" y="216" class="t t-b t-mono" text-anchor="middle">t4</text>
+<text x="820" y="229" class="t t-xs t-m" text-anchor="middle" style="letter-spacing:0">r0</text>
+<text x="675" y="262" class="t t-s" text-anchor="middle">n queda marcada como candidata, el resto se colorea con r0 y r1.</text>
+<text x="474" y="290" class="t t-xs t-b k-red" text-anchor="start">Pila de simplificar (el primero que salió está abajo)</text>
+<rect x="474" y="300" width="60" height="36" rx="6" class="c-fis" stroke-dasharray="5 4"/>
+<text x="504" y="322" class="t t-b t-mono" text-anchor="middle">n</text>
+<rect x="540" y="300" width="60" height="36" rx="6" class="caja"/>
+<text x="570" y="322" class="t t-b t-mono" text-anchor="middle">t1</text>
+<rect x="606" y="300" width="60" height="36" rx="6" class="caja"/>
+<text x="636" y="322" class="t t-b t-mono" text-anchor="middle">t2</text>
+<rect x="672" y="300" width="60" height="36" rx="6" class="caja"/>
+<text x="702" y="322" class="t t-b t-mono" text-anchor="middle">t3</text>
+<rect x="738" y="300" width="60" height="36" rx="6" class="caja"/>
+<text x="768" y="322" class="t t-b t-mono" text-anchor="middle">d</text>
+<rect x="804" y="300" width="60" height="36" rx="6" class="caja"/>
+<text x="834" y="322" class="t t-b t-mono" text-anchor="middle">t4</text>
+<text x="474" y="356" class="t t-xs t-b k-red" text-anchor="start">Pasos</text>
+<text x="474" y="376" class="t t-s" text-anchor="start">· ningún nodo tiene grado &lt; 2: se elige el de menor costo/grado</text>
+<text x="474" y="396" class="t t-s" text-anchor="start">· n: 21 / 5 = 4,2   d: 51 / 5 = 10,2   ti: 20 / 2 = 10</text>
+<text x="474" y="416" class="t t-s" text-anchor="start">· se derrama n; los demás se simplifican y colorean con r0, r1</text>
+<text x="474" y="436" class="t t-s" text-anchor="start">· Briggs la apila y, al desapilar, comprueba si de verdad no cabe</text>
+</svg></div><figcaption><b>Colorear <code>sin_divisor</code>.</b> A la izquierda, con <span class="math">k = 3</span>: la pila que deja <i>simplificar</i> y la coloración final, sin derrames. A la derecha, con <span class="math">k = 2</span>: ningún vértice tiene grado menor que 2, así que se elige el de menor costo entre grado, <code>n</code> (21 / 5 = 4,2), que pasa a la pila de la máquina. Con trazo discontinuo, <code>n</code> y sus aristas ya no cuentan.</figcaption></figure><div class="prose"><h3>Briggs: el optimismo</h3><p>Cuando ningún vértice tiene grado menor que <span class="math">k</span>, Chaitin <b>derrama</b> de inmediato el que menos cuesta. Preston Briggs, Keith Cooper y Linda Torczon (1994) notaron que un vértice con <span class="math">k</span> vecinos o más <b>puede</b> colorearse igual, si sus vecinos repiten colores. La variante <b>optimista</b> (<i>optimistic</i>) lo apila como <i>candidato</i> y decide al seleccionar: si en ese momento queda un color libre, no se derrama.</p></div><div class="enunciado enunciado-ejemplo" id="c12-eje-ciclo"><p class="enunciado-t"><b>Ejemplo 12.6</b> <span class="nombre">(un ciclo de cuatro variables con dos registros)</span></p><p>Cuatro variables <code>a</code>, <code>b</code>, <code>c</code>, <code>d</code> con aristas <code>a–b</code>, <code>b–c</code>, <code>c–d</code>, <code>d–a</code> (un ciclo de cuatro). Todas tienen grado 2, ninguna es menor que <span class="math">k = 2</span>: Chaitin derrama una. Briggs apila <code>a</code> como candidata, simplifica las demás y, al desapilar, <code>a</code> ve a <code>b</code> y <code>d</code> con el mismo color y toma el otro: <code>a, c</code> con el 0 y <code>b, d</code> con el 1, sin derrames. El laboratorio trae esta función.</p></div><div class="lab" id="12-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>El grafo de interferencia de una función: elige <i>k</i> registros y mira la coloración y las variables que se derraman</h3></div><p class="hint">Parte con <code>sin_divisor</code>, edita el código intermedio o elige otra función. Mueve <i>k</i> de 1 a 6, cambia entre Chaitin y Briggs y avanza paso a paso por las fases de simplificar y seleccionar. La tabla da el grado, el costo de derramar y el registro de cada variable.</p><style>
+[id="12-lab-1"] .l121-ri{font:500 .84rem/1.45 var(--f-mono);width:100%;box-sizing:border-box;min-height:11rem;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);resize:vertical}
+[id="12-lab-1"] .l121-tit{font:700 .72rem var(--f-display);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+[id="12-lab-1"] .l121-fila{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:14px;align-items:start}
+[id="12-lab-1"] .l121-lienzo{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px;overflow:auto}
+[id="12-lab-1"] .l121-lienzo svg{display:block;width:100%;height:auto;min-width:360px}
+[id="12-lab-1"] .l121-tabla{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+[id="12-lab-1"] .l121-tabla table{border-collapse:collapse;width:100%;font:500 .8rem var(--f-mono)}
+[id="12-lab-1"] .l121-tabla th,[id="12-lab-1"] .l121-tabla td{padding:4px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+[id="12-lab-1"] .l121-tabla th:first-child,[id="12-lab-1"] .l121-tabla td:first-child{text-align:left}
+[id="12-lab-1"] .l121-tabla th{font:700 .7rem var(--f-display);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+[id="12-lab-1"] .l121-tabla tr.d td{color:var(--warm);font-weight:700}
+[id="12-lab-1"] .l121-ctl{display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 10px;font:600 .82rem var(--f-display);color:var(--muted)}
+[id="12-lab-1"] .l121-ctl input{grid-column:1/-1;width:100%;accent-color:var(--accent)}
+[id="12-lab-1"] .l121-ctl output{font-family:var(--f-mono);color:var(--accent)}
+[id="12-lab-1"] .l121-nodo{fill:var(--card);stroke:var(--muted);stroke-width:1.6}
+[id="12-lab-1"] .l121-nodo.fuera{opacity:.3}
+[id="12-lab-1"] .l121-nodo.der{fill:var(--warm-soft);stroke:var(--warm);stroke-dasharray:4 3;stroke-width:2.2}
+[id="12-lab-1"] .l121-nodo.act{stroke:var(--ink);stroke-width:3}
+[id="12-lab-1"] .l121-arista{stroke:var(--muted);stroke-width:1.3;opacity:.7}
+[id="12-lab-1"] .l121-arista.fuera{opacity:.1}
+[id="12-lab-1"] .l121-txt{font:600 12px var(--f-mono);fill:var(--ink);text-anchor:middle;dominant-baseline:central;pointer-events:none}
+[id="12-lab-1"] .l121-leyenda{display:flex;flex-wrap:wrap;gap:6px;font:600 .78rem var(--f-mono)}
+[id="12-lab-1"] .l121-leyenda span{border:1px solid var(--line);border-radius:6px;padding:2px 8px;background:var(--card)}
+@media (max-width:760px){[id="12-lab-1"] .l121-fila{grid-template-columns:minmax(0,1fr)}}
+</style>
+<div class="opciones">
+  <label>Función de partida
+    <select id="l121-pre" aria-label="Elegir una función de partida"></select>
+  </label>
+  <label>Variante de la coloración
+    <select id="l121-var" aria-label="Variante de la coloración">
+      <option value="chaitin">Chaitin (derrama de inmediato)</option>
+      <option value="briggs">Briggs (optimista)</option>
+    </select>
+  </label>
+  <div class="l121-ctl"><span>Registros disponibles <i>k</i></span><output id="l121-kv"></output>
+    <input type="range" id="l121-k" min="1" max="6" value="3" aria-label="Número de registros disponibles">
+  </div>
+</div>
+<div class="l121-tit">El código intermedio de la función (el formato de <code>ceibac --emitir ri</code>; edítalo)</div>
+<textarea class="l121-ri" id="l121-ri" spellcheck="false" aria-label="Código intermedio de la función"></textarea>
+<div class="btns"><button type="button" id="l121-ini">⏮ Sin colorear</button><button type="button" id="l121-ant">◀ Paso</button><button type="button" id="l121-sig">Paso ▶</button><button type="button" id="l121-fin">Todo ⏭</button></div>
+<div class="l121-fila">
+  <div class="l121-lienzo" id="l121-v"></div>
+  <div>
+    <div class="l121-tit">Variables: grado, costo de derramar y color</div>
+    <div class="l121-tabla" id="l121-t"></div>
+  </div>
+</div>
+<div class="l121-leyenda" id="l121-ley" aria-label="Leyenda de registros"></div>
+<div class="readout texto" id="l121-out" aria-live="polite"><span></span></div>
+<div class="l121-tit">Variables vivas por bloque (análisis hacia atrás)</div>
+<div class="l121-tabla" id="l121-vv"></div>
+<p class="hint">Con <code>sin_divisor</code> y <i>k</i> = 3 no se derrama nada: los cuatro temporales comparten un registro. Baja a <i>k</i> = 2 y se derrama <code>n</code>, la variable con menor costo entre grado. Elige «Cuatro variables en ciclo» con <i>k</i> = 2: Chaitin derrama una variable porque ningún nodo tiene grado menor que 2, y Briggs, que apila el candidato y decide al colorear, la colorea con dos registros. Los pasos recorren las dos fases: simplificar (quitar y apilar) y colorear (desapilar).</p></div></section>
+<section><h2>Derrames: qué variable va a memoria cuando no alcanzan los registros</h2><div class="prose"><p>Si el grafo no se colorea con <span class="math">k</span> colores, alguna variable vive en la <b>pila</b> y no en un registro: se <b>derrama</b> (<i>spill</i>). El costo no es el mismo para todas. Derramar <code>x</code> cambia cada uso por una <b>carga</b> (<code>ld</code>) y cada definición por un <b>almacenamiento</b> (<code>sd</code>): cuanto más se usa, más cuesta, y mucho más si es dentro de un ciclo. <code>ceibac</code> estima el costo como la suma de usos y definiciones <b>ponderada por 10 elevado a la profundidad de ciclo</b> (los parámetros cuentan una definición fuera del ciclo). En <code>sin_divisor</code>, <code>n</code> cuesta 21 (dos usos en el ciclo, 10 cada uno, y su definición como parámetro) y <code>d</code> cuesta 51.</p><p>La heurística de Chaitin elige derramar el vértice de menor <b>costo / grado</b>: poco costoso de derramar y que, al salir, libera a muchos vecinos. Con <span class="math">k = 2</span>: <code>n</code> vale 21 / 5 = 4,2; <code>d</code>, 51 / 5 = 10,2; cada temporal, 20 / 2 = 10. Se derrama <code>n</code>. Con Briggs sale lo mismo, porque <code>n</code> no se puede colorear.</p><p>Hay que reescribir el código. Con <code>n</code> en la pila, un <code>sd</code> la guarda al entrar y un <code>ld</code> la trae antes de cada uso, a un registro nuevo de vida corta:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">sin_divisor2:           # a0 = n, a1 = d</span>
+<span class="ln">    addi sp, sp, -16</span>
+<span class="ln">    sd   a0, 0(sp)      # n va a la pila</span>
+<span class="ln">.B1:</span>
+<span class="ln">    mul  t0, a1, a1     # t1 = d * d</span>
+<span class="ln">    ld   t1, 0(sp)      # recarga de n</span>
+<span class="ln">    blt  t1, t0, .B2</span>
+<span class="ln">    rem  t0, t1, a1     # t3 = n % d</span>
+<span class="ln">    bnez t0, .B5</span>
+<span class="ln">    li   a0, 0</span>
+<span class="ln">    addi sp, sp, 16</span>
+<span class="ln">    ret</span>
+<span class="ln">.B5:</span>
+<span class="ln">    addi a1, a1, 1</span>
+<span class="ln">    j    .B1</span>
+<span class="ln">.B2:</span>
+<span class="ln">    li   a0, 1</span>
+<span class="ln">    addi sp, sp, 16</span>
+<span class="ln">    ret</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>El ciclo pasa de 6 a <b>7 instrucciones por vuelta</b>, y la función de 10 a 15. Hay dos sutilezas. Primero, la recarga necesita un registro: aquí <code>t1</code> es el registro de <b>recarga</b> (<i>reload</i>), que un asignador real o reserva fuera de los <span class="math">k</span> o hace entrar en el grafo (en cuyo caso se vuelve a colorear: se repite el ciclo <i>construir, simplificar, derramar, reconstruir</i> de Chaitin hasta que no haya derrames nuevos). Con <code>blt</code> se necesitan a la vez <code>t1</code>, <code>t0</code> y <code>d</code>: son tres registros, de modo que la cuenta honesta en una máquina de carga y almacenamiento para esta función es <span class="math">k = 3</span>, y el grafo con <span class="math">k = 2</span> solo dice <b>quién</b> se derrama. Segundo, no todo se derrama: una constante se <b>rematerializa</b> (<i>rematerialize</i>: se recalcula con <code>li</code> en lugar de guardarse), y los compiladores modernos <b>parten los rangos de vida</b> (<i>live-range splitting</i>) para derramar solo en el tramo donde falta sitio, como hace el asignador voraz (<i>greedy</i>) de LLVM.</p></div><div class="practica"><div class="practica-title"><span class="tag">En el navegador</span><h3>Mira los derrames de x86-64 frente a RISC-V en Compiler Explorer</h3></div><p>x86-64 tiene 16 registros enteros (15 utilizables sin contar <code>rsp</code>); RISC-V, 32. Una función con muchas variables vivas a la vez debería derramar antes en x86-64. Necesitas un navegador y conexión; no hay que registrarse.</p><ol class="steps"><li><span>Abre <code>https://godbolt.org/</code>, elige <b>C</b> y pega este programa (16 valores que se usan en cada vuelta de un ciclo):</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">long sumar(const long *a, long n) {</span>
+<span class="ln">    long v0 = a[0], v1 = a[1], v2 = a[2], v3 = a[3];</span>
+<span class="ln">    long v4 = a[4], v5 = a[5], v6 = a[6], v7 = a[7];</span>
+<span class="ln">    long v8 = a[8], v9 = a[9], v10 = a[10], v11 = a[11];</span>
+<span class="ln">    long v12 = a[12], v13 = a[13], v14 = a[14], v15 = a[15];</span>
+<span class="ln">    long s = 0;</span>
+<span class="ln">    for (long i = 0; i &lt; n; i++) {</span>
+<span class="ln">        s = (s ^ v0) + i;  s = (s ^ v1) + i;  s = (s ^ v2) + i;  s = (s ^ v3) + i;</span>
+<span class="ln">        s = (s ^ v4) + i;  s = (s ^ v5) + i;  s = (s ^ v6) + i;  s = (s ^ v7) + i;</span>
+<span class="ln">        s = (s ^ v8) + i;  s = (s ^ v9) + i;  s = (s ^ v10) + i; s = (s ^ v11) + i;</span>
+<span class="ln">        s = (s ^ v12) + i; s = (s ^ v13) + i; s = (s ^ v14) + i; s = (s ^ v15) + i;</span>
+<span class="ln">    }</span>
+<span class="ln">    return s;</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="2" style="counter-reset:st 1"><li><span>Elige el compilador <b>x86-64 gcc (trunk)</b> con la opción <code>-O2</code>. Busca la etiqueta <code>.L3</code> y el salto que vuelve a ella.</span></li><li><span>Abre un segundo panel de compilador (<b>Add new → Compiler</b>) con <b>RISC-V (64-bits) gcc (trunk)</b> y <code>-O2</code>, y busca el mismo ciclo.</span></li><li><span>Cuenta las instrucciones que mencionan <code>rsp</code> (x86-64) o <code>(sp)</code> (RISC-V) <b>dentro</b> del ciclo.</span></li><li><span>Repite con 34 valores: sigue el patrón y agrega líneas <code>v16</code>…<code>v33</code>.</span></li></ol><p><b>Qué observar:</b> con 16 valores, x86-64 tiene <b>cinco</b> accesos a la pila dentro del ciclo (instrucciones como <code>xorq -32(%rsp), %rax</code>), que son los derrames del capítulo: los operandos de memoria son la forma de x86 de leer una variable derramada. RISC-V tiene <b>cero</b> dentro del ciclo; solo guarda y restaura <code>s0</code> a <code>s3</code> fuera de él, que no es un derrame sino la convención de llamada de la sección final. Con 34 valores, RISC-V también derrama (en las pruebas hechas, 23 accesos en x86-64 y 11 en RISC-V). Las cifras exactas cambian con la versión del compilador; el patrón, no.</p></div></section>
+<section><h2>Asignación por barrido lineal: la que usan los JIT</h2><div class="prose"><p>La coloración construye un grafo y lo recorre varias veces: da buen código, pero cuesta. Un <b>JIT</b> (<i>just-in-time</i>, <a href="14-jit-y-llvm.html">capítulo 14</a>) compila mientras el programa corre y no puede esperar. Massimiliano Poletto y Vivek Sarkar propusieron en 1999 el <b>barrido lineal</b> (<i>linear scan</i>): numerar las instrucciones en orden, resumir cada variable en un <b>intervalo</b> <span class="math">[\text{inicio}, \text{fin})</span> (del primer punto donde se define al último donde se usa, <b>ignorando los huecos</b>) y asignar registros en <b>una sola pasada</b> por los intervalos ordenados por inicio:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">function barridoLineal(ints: Intervalo[], R: number): Map&lt;string, number | "pila"&gt; {</span>
+<span class="ln">  const res = new Map&lt;string, number | "pila"&gt;();</span>
+<span class="ln">  const libres = [...Array(R).keys()];                    // registros disponibles</span>
+<span class="ln">  let activos: Intervalo[] = [];                          // ordenados por fin creciente</span>
+<span class="ln">  for (const i of [...ints].sort((a, b) =&gt; a.inicio - b.inicio)) {</span>
+<span class="ln">    for (const j of [...activos]) {                       // expirar los que ya terminaron</span>
+<span class="ln">      if (j.fin &gt; i.inicio) break;</span>
+<span class="ln">      activos = activos.filter(x =&gt; x !== j); libres.push(res.get(j.nombre) as number);</span>
+<span class="ln">    }</span>
+<span class="ln">    if (libres.length === 0) {                            // derramar el que termina más tarde</span>
+<span class="ln">      const ult = activos[activos.length - 1];</span>
+<span class="ln">      if (ult.fin &gt; i.fin) { res.set(i.nombre, res.get(ult.nombre)!); res.set(ult.nombre, "pila"); activos.pop(); }</span>
+<span class="ln">      else { res.set(i.nombre, "pila"); continue; }</span>
+<span class="ln">    } else res.set(i.nombre, libres.pop()!);</span>
+<span class="ln">    activos.push(i); activos.sort((a, b) =&gt; a.fin - b.fin);</span>
+<span class="ln">  }</span>
+<span class="ln">  return res;</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div></div><figure class="fig fig-comparacion" id="12-diagrama-5"><div class="lienzo"><svg viewBox="0 0 900 430" style="min-width:900px" role="img" aria-label="Asignación por barrido lineal de sin_divisor con dos registros. Los intervalos se ordenan por su comienzo: n y d de la posición 0 a la 10, t1 de la 1 a la 2, t2 de la 2 a la 3, t3 de la 5 a la 6 y t4 de la 6 a la 7. n y d toman los dos registros. Al llegar t1 no hay registro libre: el algoritmo derrama el intervalo activo que termina más tarde, d, porque no mira costos, y t1 usa su registro. t2, t3 y t4 reutilizan ese registro cuando los anteriores expiran. Abajo, la diferencia con la coloración, que derrama n.">
+<defs><marker id="c12diagrama5-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="22" class="t t-xs t-b k-red" text-anchor="start">BARRIDO LINEAL (POLETTO Y SARKAR): UNA SOLA PASADA SOBRE LOS INTERVALOS, CON R = 2</text>
+<text x="118.0" y="52" class="t t-s t-m t-mono" text-anchor="middle">0</text>
+<path d="M90 60L90 250" class="vida"/>
+<text x="174.0" y="52" class="t t-s t-m t-mono" text-anchor="middle">1</text>
+<path d="M146 60L146 250" class="vida"/>
+<text x="230.0" y="52" class="t t-s t-m t-mono" text-anchor="middle">2</text>
+<path d="M202 60L202 250" class="vida"/>
+<text x="286.0" y="52" class="t t-s t-m t-mono" text-anchor="middle">3</text>
+<path d="M258 60L258 250" class="vida"/>
+<text x="342.0" y="52" class="t t-s t-m t-mono" text-anchor="middle">4</text>
+<path d="M314 60L314 250" class="vida"/>
+<text x="398.0" y="52" class="t t-s t-m t-mono" text-anchor="middle">5</text>
+<path d="M370 60L370 250" class="vida"/>
+<text x="454.0" y="52" class="t t-s t-m t-mono" text-anchor="middle">6</text>
+<path d="M426 60L426 250" class="vida"/>
+<text x="510.0" y="52" class="t t-s t-m t-mono" text-anchor="middle">7</text>
+<path d="M482 60L482 250" class="vida"/>
+<text x="566.0" y="52" class="t t-s t-m t-mono" text-anchor="middle">8</text>
+<path d="M538 60L538 250" class="vida"/>
+<text x="622.0" y="52" class="t t-s t-m t-mono" text-anchor="middle">9</text>
+<path d="M594 60L594 250" class="vida"/>
+<text x="678.0" y="52" class="t t-s t-m t-mono" text-anchor="middle">10</text>
+<path d="M650 60L650 250" class="vida"/>
+<path d="M706 60L706 250" class="vida"/>
+<text x="14" y="87" class="t t-mono t-b" text-anchor="start" style="font-size:13px">n</text>
+<rect x="118.0" y="70" width="560" height="22" rx="5" class="c-red"/>
+<text x="126.0" y="85" class="t t-s t-b t-mono" text-anchor="start">r0</text>
+<text x="14" y="117" class="t t-mono t-b" text-anchor="start" style="font-size:13px">d</text>
+<rect x="118.0" y="100" width="560" height="22" rx="5" class="caja" stroke-dasharray="5 4" style="stroke:var(--warm);fill:var(--warm-soft)"/>
+<text x="126.0" y="115" class="t t-s t-b t-mono" text-anchor="start">pila</text>
+<text x="14" y="147" class="t t-mono t-b" text-anchor="start" style="font-size:13px">t1</text>
+<rect x="174.0" y="130" width="56" height="22" rx="5" class="c-enl"/>
+<text x="182.0" y="145" class="t t-s t-b t-mono" text-anchor="start">r1</text>
+<text x="14" y="177" class="t t-mono t-b" text-anchor="start" style="font-size:13px">t2</text>
+<rect x="230.0" y="160" width="56" height="22" rx="5" class="c-enl"/>
+<text x="238.0" y="175" class="t t-s t-b t-mono" text-anchor="start">r1</text>
+<text x="14" y="207" class="t t-mono t-b" text-anchor="start" style="font-size:13px">t3</text>
+<rect x="398.0" y="190" width="56" height="22" rx="5" class="c-enl"/>
+<text x="406.0" y="205" class="t t-s t-b t-mono" text-anchor="start">r1</text>
+<text x="14" y="237" class="t t-mono t-b" text-anchor="start" style="font-size:13px">t4</text>
+<rect x="454.0" y="220" width="56" height="22" rx="5" class="c-enl"/>
+<text x="462.0" y="235" class="t t-s t-b t-mono" text-anchor="start">r1</text>
+<text x="90" y="268" class="t t-s" text-anchor="start">Eventos: empieza n → r0 · empieza d → r1 · empieza t1: sin registro libre, el activo que termina último (d) va a la pila y t1 toma r1 · expira t1 → t2 toma r1 · …</text>
+<rect x="10" y="290" width="430" height="124" rx="7" class="c-enl"/>
+<text x="22" y="312" class="t t-b" text-anchor="start">Barrido lineal</text>
+<text x="22" y="334" class="t t-s" text-anchor="start">· una pasada, orden del programa: O(n log n) por la lista activa</text>
+<text x="22" y="354" class="t t-s" text-anchor="start">· no construye grafos ni itera: por eso lo usan los JIT</text>
+<text x="22" y="374" class="t t-s" text-anchor="start">· ignora el costo y los huecos: derrama d (3 usos por vuelta)</text>
+<text x="22" y="394" class="t t-s" text-anchor="start">· con k = 2, es el algoritmo; con k = 3 no derrama nada</text>
+<rect x="460" y="290" width="430" height="124" rx="7" class="c-tra"/>
+<text x="472" y="312" class="t t-b" text-anchor="start">Coloración de grafos</text>
+<text x="472" y="334" class="t t-s" text-anchor="start">· varias pasadas: vivas, grafo, simplificar, colorear</text>
+<text x="472" y="354" class="t t-s" text-anchor="start">· mira el costo y el grado: derrama n (21/5 = 4,2)</text>
+<text x="472" y="374" class="t t-s" text-anchor="start">· más lenta (cuadrática en el peor caso), mejor código</text>
+<text x="472" y="394" class="t t-s" text-anchor="start">· la usan los compiladores que compilan una vez (gcc, LLVM -O2)</text>
+</svg></div><figcaption><b>Barrido lineal de <code>sin_divisor</code> con <span class="math">R = 2</span>.</b> <code>n</code> y <code>d</code> ocupan los dos registros desde la posición 0. Cuando empieza <code>t1</code> no hay registro libre: el algoritmo derrama el activo que <b>termina más tarde</b>, que empata entre <code>n</code> y <code>d</code> y se queda con <code>d</code>, y <code>t1</code> usa su registro; <code>t2</code>, <code>t3</code> y <code>t4</code> lo reutilizan cuando el anterior expira. Abajo, la comparación con la coloración.</figcaption></figure><div class="enunciado enunciado-teorema" id="c12-teo-barrido"><p class="enunciado-t"><b>Teorema 12.7</b> <span class="nombre">(el barrido lineal no comparte un registro entre intervalos que se solapan)</span></p><p>En todo momento, los intervalos activos tienen registros distintos, así que dos intervalos que se solapan nunca reciben el mismo registro.</p></div><details class="demostracion"><summary>Demostración · <a class="ref" href="#c12-teo-barrido">Teorema 12.7</a></summary><p>Un registro entra a la lista de libres solo cuando su intervalo expira (su fin es menor o igual que el inicio del que llega) o cuando se derrama. Al asignarlo a un intervalo <span class="math">i</span> sale de la lista y queda activo hasta que expire. Mientras un intervalo está activo, su registro no está en la lista, y nadie más lo recibe; cuando <span class="math">i</span> llega, todos los activos tienen fin mayor que su inicio, es decir, <b>son los que se solapan con <span class="math">i</span></b>, y <span class="math">i</span> toma un registro que no es de ninguno de ellos. Al derramar <span class="math">j</span> para dar su registro a <span class="math">i</span>, <span class="math">j</span> sale de los activos, así que el registro no queda en dos a la vez. <span class="math">\blacksquare</span></p><p class="qed" aria-hidden="true">∎</p></details><div class="prose"><p>Con <span class="math">R = 3</span> no se derrama nada. Con <span class="math">R = 2</span> sale un hecho que enseña lo que cuesta ser rápido: el barrido lineal <b>no mira costos</b>, solo los fines de los intervalos, y entre <code>n</code> y <code>d</code>, que terminan juntos, se queda con la última que entró, <code>d</code>: la que se usa tres veces por vuelta, no la que la coloración eligió. Los asignadores de los JIT lo compensan con mejores criterios y con la partición de los intervalos, como el de Wimmer y Mössenböck (2005), que usa el compilador cliente C1 de HotSpot. Según su documentación, V8 asigna con una variante de barrido lineal en TurboFan y en una sola pasada en Liftoff, su compilador base de WebAssembly. Los compiladores que compilan una vez, como <code>gcc</code> y LLVM con <code>-O2</code>, pagan el grafo (o equivalente) a cambio de mejor código. HotSpot C2, el compilador optimizador de la JVM, colorea grafos.</p></div></section>
+<section><h2>Planificación de instrucciones y la convención de llamada</h2><div class="prose"><h3>Planificar: esconder la latencia</h3><p>Un procesador con <b>segmentación</b> (<i>pipeline</i>, <a href="https://aaramirez.github.io/arquitectura-del-computador/09-segmentacion.html" target="_blank" rel="noopener">Arquitectura del computador</a>) no puede usar el resultado de una carga en la instrucción siguiente: tarda varios ciclos. La <b>planificación de instrucciones</b> reordena las instrucciones de un bloque, sin cambiar su resultado, para llenar esas esperas. Se hace con un <b>grafo de dependencias</b>: un vértice por instrucción y una arista por cada dato que una produce y otra usa, con la latencia como peso. El algoritmo habitual, la <b>planificación por listas</b> (<i>list scheduling</i>), emite en cada ciclo una instrucción lista, eligiendo la que tenga el camino crítico más largo hasta el final. Hallar el orden óptimo es NP-difícil (<i>NP-hard</i>: al menos tan difícil como los NP-completos), y la heurística da casi siempre lo bueno.</p></div><div class="enunciado enunciado-ejemplo" id="c12-eje-planificar"><p class="enunciado-t"><b>Ejemplo 12.8</b> <span class="nombre">(dos cargas y dos sumas)</span></p><p>Con una carga que tarda 3 ciclos y una suma que tarda 1, en un procesador en orden que emite una instrucción por ciclo: <code>ld t0,0(a0)</code>, <code>add t1,t0,t0</code>, <code>ld t2,8(a0)</code>, <code>add t3,t2,t2</code> tarda <b>8 ciclos</b> (cada suma espera a su carga). Reordenado, <code>ld t0</code>, <code>ld t2</code>, <code>add t1</code>, <code>add t3</code> tarda <b>5</b>: la segunda carga se emite mientras llega la primera.</p></div><div class="prose"><p>Planificar y asignar registros <b>se estorban</b>: adelantar cargas deja más valores vivos a la vez y sube la presión sobre los registros, y reordenar después de asignar queda limitado por las dependencias falsas que crean los registros reutilizados. Por eso los compiladores planifican antes y después de asignar, y los procesadores <b>fuera de orden</b> (<i>out-of-order</i>, los de teléfonos y servidores) recuperan buena parte de lo que el compilador no ordenó. En <code>sin_divisor</code> casi no hay nada que reordenar: cada instrucción depende de la anterior.</p><h3>La convención de llamada</h3><p>La <b>convención de llamada</b> (<i>calling convention</i>) es el contrato entre quien llama (<i>caller</i>) y quien es llamado (<i>callee</i>). La de RISC-V (la <i>psABI</i>, <i>processor-specific application binary interface</i>, estándar) reparte los 32 registros así:</p><ul><li><code>a0</code>–<code>a7</code>: los argumentos; <code>a0</code> y <code>a1</code>, además, el resultado. Los guarda <b>quien llama</b>, si los necesita después.</li><li><code>t0</code>–<code>t6</code>: temporales; los guarda quien llama.</li><li><code>s0</code>–<code>s11</code>: <b>guardados</b>; los preserva <b>el llamado</b>: si los usa, los guarda en su <b>marco</b> (<i>stack frame</i>, su zona de la pila) y los restaura.</li><li><code>ra</code>: la dirección de retorno; la guarda <b>quien llama</b>, y una función que llama a otras la guarda en su marco. <code>sp</code>: el puntero de pila, siempre múltiplo de 16 bytes; lo preserva <b>el llamado</b>, que lo deja como lo encontró.</li></ul><p>El reparto es una decisión del asignador: una variable que vive a través de una llamada va a un <code>s</code> (se paga una vez guardarlo en el <b>prólogo</b>, las instrucciones con que la función arma su marco al entrar; el <b>epílogo</b> es lo mismo al revés, al salir) o se derrama; una de vida corta usa un <code>t</code> y no cuesta nada. En <code>primos.ceiba</code>, <code>es_primo</code> recibe la clausura en <code>a0</code> y <code>n</code> en <code>a1</code>; para llamar a <code>sin_divisor(n, 2)</code> mueve <code>n</code> a <code>a0</code> y pone 2 en <code>a1</code>, y como la llamada está en <b>posición de cola</b> salta con <code>tail</code> y reutiliza su marco: no guarda <code>ra</code> y la pila no crece.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">es_primo:               # a0 = clo, a1 = n</span>
+<span class="ln">    li   t0, 2</span>
+<span class="ln">    blt  a1, t0, .falso # n &gt;= 2</span>
+<span class="ln">    mv   a0, a1         # n pasa a ser el primer argumento</span>
+<span class="ln">    li   a1, 2          # d = 2</span>
+<span class="ln">    tail sin_divisor    # llamada de cola: sin marco, sin guardar ra</span>
+<span class="ln">.falso:</span>
+<span class="ln">    li   a0, 0          # false</span>
+<span class="ln">    ret</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Una función que llama a otras, sin ser de cola, necesita un marco: <code>addi sp, sp, -N</code>, guarda <code>ra</code>, los <code>s</code> que use y las variables derramadas, y los restaura al volver (el capítulo 7 de <i>Arquitectura del computador</i> detalla los marcos, en <a href="https://aaramirez.github.io/arquitectura-del-computador/07-funciones-y-pila.html" target="_blank" rel="noopener">funciones y pila</a>). La figura muestra ambas cosas. Las funciones <b>hoja</b> (<i>leaf</i>) como <code>sin_divisor</code>, que no llaman a nadie, se arreglan solo con temporales y no necesitan marco; en la versión con derrame, el <code>addi sp</code> crea el suyo.</p></div><figure class="fig fig-esquema" id="12-diagrama-6"><div class="lienzo"><svg viewBox="0 0 900 470" style="min-width:900px" role="img" aria-label="La convención de llamada de RISC-V aplicada a es_primo y sin_divisor. A la izquierda, el paso de argumentos: es_primo recibe la clausura en a0 y n en a1; para llamar a sin_divisor mueve n a a0 y pone 2 en a1, y como es una llamada de cola salta con tail sin crear marco. A la derecha, un marco de pila de una función que llama a otras: de la dirección alta a la baja, los registros guardados s0 y s1, la dirección de retorno ra, las variables derramadas y los argumentos que no caben en los registros; sp apunta al fondo y se mantiene alineado a 16 bytes.">
+<defs><marker id="c12diagrama6-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker></defs>
+<text x="14" y="22" class="t t-xs t-b k-red" text-anchor="start">LA CONVENCIÓN DE LLAMADA: DÓNDE VAN LOS ARGUMENTOS Y QUIÉN GUARDA QUÉ</text>
+<rect x="10" y="40" width="430" height="420" rx="7" class="caja"/>
+<text x="225" y="62" class="t t-b" text-anchor="middle">es_primo llama a sin_divisor (llamada de cola)</text>
+<text x="30" y="92" class="t t-xs t-b k-red" text-anchor="start">registro</text>
+<text x="120" y="92" class="t t-xs t-b k-red" text-anchor="start">al entrar a es_primo</text>
+<text x="300" y="92" class="t t-xs t-b k-red" text-anchor="start">al saltar a sin_divisor</text>
+<rect x="24" y="104" width="60" height="32" rx="5" class="c-red"/>
+<text x="54" y="125" class="t t-b t-mono" text-anchor="middle">a0</text>
+<rect x="96" y="104" width="160" height="32" rx="5" class="caja"/>
+<text x="176" y="125" class="t t-s" text-anchor="middle">clo (la clausura)</text>
+<rect x="290" y="104" width="130" height="32" rx="5" class="caja"/>
+<text x="355" y="125" class="t t-s" text-anchor="middle">n</text>
+<path d="M258 120L288 120" class="ln" marker-end="url(#c12diagrama6-m)"/>
+<rect x="24" y="148" width="60" height="32" rx="5" class="c-tra"/>
+<text x="54" y="169" class="t t-b t-mono" text-anchor="middle">a1</text>
+<rect x="96" y="148" width="160" height="32" rx="5" class="caja"/>
+<text x="176" y="169" class="t t-s" text-anchor="middle">n</text>
+<rect x="290" y="148" width="130" height="32" rx="5" class="caja"/>
+<text x="355" y="169" class="t t-s" text-anchor="middle">d = 2</text>
+<path d="M258 164L288 164" class="ln" marker-end="url(#c12diagrama6-m)"/>
+<text x="30" y="220" class="t t-mono t-b" text-anchor="start" style="font-size:11px">es_primo:</text>
+<text x="44" y="240" class="t t-mono " text-anchor="start" style="font-size:11px">li   t0, 2</text>
+<text x="44" y="258" class="t t-mono " text-anchor="start" style="font-size:11px">blt  a1, t0, .falso</text>
+<text x="44" y="276" class="t t-mono " text-anchor="start" style="font-size:11px">mv   a0, a1      # n pasa a a0</text>
+<text x="44" y="294" class="t t-mono " text-anchor="start" style="font-size:11px">li   a1, 2        # d = 2</text>
+<text x="44" y="312" class="t t-mono " text-anchor="start" style="font-size:11px">tail sin_divisor   # salta, sin marco</text>
+<text x="44" y="330" class="t t-mono " text-anchor="start" style="font-size:11px">.falso:</text>
+<text x="44" y="348" class="t t-mono " text-anchor="start" style="font-size:11px">li   a0, 0</text>
+<text x="44" y="366" class="t t-mono " text-anchor="start" style="font-size:11px">ret</text>
+<text x="30" y="400" class="t t-s" text-anchor="start">Una llamada de cola reutiliza el marco: no guarda ra y no crece la pila.</text>
+<text x="30" y="418" class="t t-s" text-anchor="start">El resultado vuelve en a0. Las funciones hoja como sin_divisor</text>
+<text x="30" y="434" class="t t-s" text-anchor="start">no necesitan marco: les bastan los temporales.</text>
+<rect x="460" y="40" width="430" height="420" rx="7" class="caja"/>
+<text x="675" y="62" class="t t-b" text-anchor="middle">Marco de una función que llama a otras</text>
+<text x="500" y="86" class="t t-xs t-m" text-anchor="start">dirección alta</text>
+<rect x="500" y="96" width="250" height="38" rx="5" class="c-enl"/>
+<text x="625" y="120" class="t t-s t-b" text-anchor="middle">s1 guardado</text>
+<rect x="500" y="140" width="250" height="38" rx="5" class="c-enl"/>
+<text x="625" y="164" class="t t-s t-b" text-anchor="middle">s0 guardado</text>
+<rect x="500" y="184" width="250" height="38" rx="5" class="c-tra"/>
+<text x="625" y="208" class="t t-s t-b" text-anchor="middle">ra guardado</text>
+<rect x="500" y="228" width="250" height="38" rx="5" class="c-apl"/>
+<text x="625" y="252" class="t t-s t-b" text-anchor="middle">variables derramadas (n)</text>
+<rect x="500" y="272" width="250" height="38" rx="5" class="c-fis"/>
+<text x="625" y="296" class="t t-s t-b" text-anchor="middle">argumentos de más (más de 8)</text>
+<text x="500" y="320" class="t t-xs t-m" text-anchor="start">dirección baja</text>
+<path d="M790 360L790 100" class="ln" marker-end="url(#c12diagrama6-m)"/>
+<text x="826" y="230" class="t t-s t-m" text-anchor="middle">la pila</text>
+<text x="826" y="246" class="t t-s t-m" text-anchor="middle">crece</text>
+<text x="826" y="262" class="t t-s t-m" text-anchor="middle">hacia abajo</text>
+<text x="500" y="398" class="t t-s k-red t-b" text-anchor="start">← sp apunta aquí; sp siempre múltiplo de 16</text>
+<text x="500" y="420" class="t t-s t-mono" text-anchor="start" style="font-size:11px">Prólogo: addi sp, sp, -N ; sd ra, N-8(sp) ; sd s0, …</text>
+<text x="500" y="438" class="t t-s t-mono" text-anchor="start" style="font-size:11px">Epílogo: ld … ; addi sp, sp, N ; ret</text>
+</svg></div><figcaption><b>La convención de llamada.</b> A la izquierda, <code>es_primo</code> recibe <code>clo</code> en <code>a0</code> y <code>n</code> en <code>a1</code>, reordena los argumentos y salta a <code>sin_divisor</code> con <code>tail</code>. A la derecha, el marco de una función que llama a otras, de la dirección alta a la baja: registros guardados, <code>ra</code>, variables derramadas y argumentos que no caben en registros; <code>sp</code> apunta al fondo.</figcaption></figure><div class="caso"><b>Un caso real</b><p>Un operador FTTH de la región compila un motor de reglas pequeño, que filtra eventos de la red, a una máquina virtual con un JIT. En una versión nueva, una regla con docenas de condiciones encadenadas hizo el programa más lento justo en el ciclo caliente. El perfil mostró accesos a la pila donde no había variables en el código: eran derrames del JIT, que con tantas condiciones vivas a la vez se quedaba sin registros. La solución no tocó al compilador: partieron la regla en dos funciones, y cada una cupo en los registros. Es la sección de derrames vista desde el otro lado: cuando el código se ve lento y no hay un motivo en el código fuente, conviene mirar el ensamblador.</p></div></section>
+<section><h2>Ejercicios</h2><div class="ejercicio" id="c12-ejr-1"><p class="enunciado-t"><b>Ejercicio 12.1</b> <span class="nivel" aria-label="Dificultad 1 de 3">★☆☆</span></p><p>Escribe en RV64 la línea <code>t1 = d * d</code> de <code>sin_divisor</code> con enteros <b>etiquetados</b> (<code>2n + 1</code>), con la fórmula de los capítulos 10 y 11 para multiplicar.</p></div><details class="pista"><summary>Pista</summary><p>La fórmula es <span class="math">((a \gg 1) \cdot (b - 1)) + 1</span>. Los desplazamientos aritméticos son <code>srai</code>.</p></details><details class="solucion"><summary>Solución</summary><p>Con <code>d</code> en <code>a1</code>: <code>srai t0, a1, 1</code> (quita la etiqueta de un factor), <code>addi t1, a1, -1</code> (el otro factor, ya multiplicado por 2), <code>mul t0, t0, t1</code> y <code>addi t0, t0, 1</code> (vuelve a poner la etiqueta). Son cuatro instrucciones en lugar de una, y piden dos registros temporales (aquí <code>t0</code> y <code>t1</code>) en lugar de uno. El grafo de interferencia gana un nodo.</p></details><div class="ejercicio" id="c12-ejr-2"><p class="enunciado-t"><b>Ejercicio 12.2</b> <span class="nivel" aria-label="Dificultad 1 de 3">★☆☆</span></p><p>En el laboratorio de cobertura, con la instrucción compuesta <code>addm</code> encendida y los costos por defecto, cubre <code>M[p] + M[q]</code>. ¿Cuánto cuestan <i>maximal munch</i> y el óptimo, y por qué difieren?</p></div><details class="pista"><summary>Pista</summary><p>En la raíz hay dos patrones: <code>add</code> y <code>addm</code>. Mira cuántos nodos cubre cada uno y qué deja sin cubrir.</p></details><details class="solucion"><summary>Solución</summary><p><i>Maximal munch</i> elige <code>addm</code> en la raíz (cubre <code>ADD</code> y una <code>MEM</code>, 2 nodos contra 1 de <code>add</code>), cuesta 3 y deja <code>M[p]</code> para un <code>ld</code> (1): total 4. El óptimo usa <code>add</code> (1) y dos <code>ld</code> (1 cada uno): total 3. <code>addm</code> es el patrón más grande pero no el más barato por nodo: 3 por dos nodos frente a 2 por la <code>add</code> y el <code>ld</code>.</p></details><div class="ejercicio" id="c12-ejr-3"><p class="enunciado-t"><b>Ejercicio 12.3</b> <span class="nivel" aria-label="Dificultad 2 de 3">★★☆</span></p><p>Para la función <code>f(x)</code> con <code>t1 = x + 1</code>, <code>t2 = t1 * 2</code>, <code>t3 = t1 + t2</code>, <code>ret t3</code>, calcula el grafo de interferencia y di cuántos registros necesita.</p></div><details class="pista"><summary>Pista</summary><p>Mira dónde se define cada variable y quién está viva en ese momento. Recuerda que una variable cuyo último uso es la instrucción que define otra no interfiere con ella.</p></details><details class="solucion"><summary>Solución</summary><p><code>x</code> muere en la definición de <code>t1</code>: no interfiere con nadie. <code>t1</code> está viva cuando se define <code>t2</code> (se usa en <code>t3</code>): arista <code>t1–t2</code>. <code>t3</code> se define cuando <code>t1</code> y <code>t2</code> mueren: ninguna arista. El grafo tiene <b>una</b> arista, y dos registros bastan (por ejemplo <code>x</code>, <code>t1</code> y <code>t3</code> en uno, <code>t2</code> en otro).</p></details><div class="ejercicio" id="c12-ejr-4"><p class="enunciado-t"><b>Ejercicio 12.4</b> <span class="nivel" aria-label="Dificultad 2 de 3">★★☆</span></p><p>Demuestra que, con <span class="math">k = 2</span>, un ciclo de cuatro vértices no puede simplificarse en la fase de Chaitin, pero se colorea. ¿Qué hace la variante optimista que no hace la de Chaitin?</p></div><details class="pista"><summary>Pista</summary><p>Calcula el grado de cada vértice y compáralo con <span class="math">k</span>. Después colorea a mano alternando.</p></details><details class="solucion"><summary>Solución</summary><p>Todos los vértices tienen grado 2, que no es menor que 2: <i>simplificar</i> no puede quitar ninguno, y Chaitin derrama uno. Pero el ciclo de cuatro es bipartito: <code>a, c</code> con el color 0 y <code>b, d</code> con el 1 es una coloración válida. Briggs apila un vértice como candidato, simplifica el resto (al quitarlo, los demás bajan a grado 1) y, al desapilarlo, ve que sus dos vecinos tienen el mismo color: queda uno libre.</p></details><div class="ejercicio" id="c12-ejr-5"><p class="enunciado-t"><b>Ejercicio 12.5</b> <span class="nivel" aria-label="Dificultad 2 de 3">★★☆</span></p><p>Aplica el barrido lineal con <span class="math">R = 2</span> a los intervalos <span class="math">A = [0, 9)</span>, <span class="math">B = [1, 4)</span>, <span class="math">C = [2, 7)</span> y <span class="math">D = [5, 6)</span>. ¿Cuál se derrama?</p></div><details class="pista"><summary>Pista</summary><p>Ordena por inicio. Cuando no hay registro libre, derrama el activo que termina más tarde (o el que llega, si termina aún más tarde).</p></details><details class="solucion"><summary>Solución</summary><p><code>A</code> toma <code>r0</code> y <code>B</code> toma <code>r1</code>. Llega <code>C</code> (inicio 2): no hay libres; el activo que termina más tarde es <code>A</code> (fin 9 &gt; fin de <code>C</code>, 7), así que se derrama <code>A</code> y <code>C</code> toma <code>r0</code>. Llega <code>D</code> (inicio 5): <code>B</code> ya expiró (fin 4 ≤ 5), <code>r1</code> queda libre y <code>D</code> lo toma. Se derrama <code>A</code>.</p></details><div class="ejercicio" id="c12-ejr-6"><p class="enunciado-t"><b>Ejercicio 12.6</b> <span class="nivel" aria-label="Dificultad 3 de 3">★★★</span></p><p>Escribe <code>es_primo</code> sin llamada de cola, con una <code>call</code> a <code>sin_divisor</code>, y cuenta las instrucciones del prólogo y del epílogo. ¿Qué cambia respecto a la versión con <code>tail</code>?</p></div><details class="pista"><summary>Pista</summary><p>Una función que hace <code>call</code> pisa <code>ra</code>: tiene que guardarlo antes y restaurarlo después, y <code>sp</code> debe seguir alineado a 16.</p></details><details class="solucion"><summary>Solución</summary><p>Un marco mínimo de 16 bytes: prólogo <code>addi sp, sp, -16</code> y <code>sd ra, 8(sp)</code> (2 instrucciones); la llamada es <code>call sin_divisor</code>; epílogo <code>ld ra, 8(sp)</code>, <code>addi sp, sp, 16</code> y <code>ret</code> (3). Hace falta repetir el epílogo en la rama <code>.falso</code>. Son 5 instrucciones más por cada camino, y la pila crece un marco por cada <code>es_primo</code> activo; con <code>tail</code> no crece. Por eso un compilador que conoce la llamada de cola la prefiere.</p></details></section>
+<section><h2>La idea clave</h2><div class="prose"><p>Asignar registros es colorear un grafo: dos variables vivas a la vez no pueden compartir registro, y cuando no alcanzan los colores, algo se derrama a memoria. Simplificar se justifica porque un vértice de grado menor que <span class="math">k</span> siempre tiene color libre al final; Chaitin derrama el de menor costo entre grado, y Briggs espera a colorear para ver si de verdad no cabe. El barrido lineal sacrifica calidad por velocidad y es el de los JIT. Antes, la selección de instrucciones cubre el árbol con patrones: <i>maximal munch</i> es local y rápido, y la programación dinámica es óptima en árboles. Y todo cuelga de una convención de llamada que dice dónde están los argumentos y quién conserva qué registro.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>¿Cuándo interfieren dos variables?</summary><p>Cuando una se define mientras la otra está viva (salvo en una copia entre ellas): no pueden compartir registro.</p></details><details><summary>¿Por qué se puede quitar primero un vértice de grado menor que k?</summary><p>Porque al desapilarlo sus vecinos usarán menos de k colores y quedará uno libre, así que no limita al resto del grafo.</p></details><details><summary>¿Qué variable derrama Chaitin en <code>sin_divisor</code> con 2 registros y por qué?</summary><p><code>n</code>: el menor cociente costo entre grado (21 / 5 = 4,2 frente a 10,2 de <code>d</code> y 10 de cada temporal).</p></details><details><summary>¿En qué se diferencia <i>maximal munch</i> de la programación dinámica?</summary><p>El primero elige en cada nodo el patrón que cubre más y no mira el costo del resto; la segunda calcula el costo mínimo de cada subárbol y es óptima en árboles.</p></details><details><summary>¿Qué reparto de registros hace RISC-V entre quien llama y quien es llamado?</summary><p><code>a0</code>–<code>a7</code>, <code>t0</code>–<code>t6</code> y <code>ra</code> los guarda quien llama; <code>s0</code>–<code>s11</code> los guarda el llamado, que también preserva <code>sp</code>.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es la coalescencia iterada de George y Appel y cómo evita que juntar dos variables vuelva el grafo incolorable?<small>Pista: busca «iterated register coalescing».</small></li><li>¿Por qué el grafo de interferencia de un programa en SSA es cordal y qué permite eso?<small>Pista: busca «SSA-based register allocation chordal graph».</small></li><li>¿Cómo asigna registros el asignador <i>greedy</i> de LLVM y qué es dividir un rango de vida (<i>live-range splitting</i>)?<small>Pista: busca «LLVM greedy register allocator».</small></li><li>¿Qué es el selector de instrucciones <code>GlobalISel</code> de LLVM y en qué se diferencia de <code>SelectionDAG</code>?<small>Pista: busca «LLVM GlobalISel».</small></li><li>¿Qué hacen los procesadores fuera de orden con el orden de instrucciones que el compilador emitió?<small>Pista: busca «out-of-order execution reorder buffer».</small></li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://godbolt.org/" target="_blank" rel="noopener">Compiler Explorer <small>el ensamblador de gcc y clang para x86-64, RISC-V y muchos más, con la vista de las fases, en inglés</small></a><a class="vid" href="https://riscv.org/specifications/" target="_blank" rel="noopener">Especificación del conjunto de instrucciones RISC-V <small>el manual de RV64I y de las extensiones, en inglés</small></a><a class="vid" href="https://github.com/riscv-non-isa/riscv-elf-psabi-doc" target="_blank" rel="noopener">Convención de llamada de RISC-V (psABI) <small>quién guarda cada registro, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/Register_allocation" target="_blank" rel="noopener">Register allocation (Wikipedia) <small>coloración, barrido lineal y las referencias originales de Chaitin, Briggs y Poletto, en inglés</small></a><a class="vid" href="https://llvm.org/docs/CodeGenerator.html" target="_blank" rel="noopener">Instruction Selection en LLVM <small>cómo cubre LLVM el DAG y asigna registros, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="12-lab-2"]');
+  const q=s=>raiz.querySelector(s);
+  /* ----- árbol de expresiones ----- */
+  class ErrE extends Error{}
+  function leer(txt){
+    const tk=[];const re=/\s*(\d+|[A-Za-z_][A-Za-z_0-9]*|<<|[-+*()\[\]])/y;
+    let pos=0;txt=txt.trim();
+    while(pos<txt.length){re.lastIndex=pos;const m=re.exec(txt);if(!m)throw new ErrE('carácter inesperado «'+txt[pos]+'» en la posición '+(pos+1));tk.push(m[1]);pos=re.lastIndex;while(pos<txt.length&&/\s/.test(txt[pos]))pos++;}
+    if(!tk.length)throw new ErrE('escribe una expresión, por ejemplo  M[p + 8] + x * 4');
+    let i=0;
+    const ver=()=>tk[i],sig=()=>tk[i++];
+    function atomo(){
+      const t=sig();
+      if(t===undefined)throw new ErrE('la expresión termina antes de tiempo');
+      if(/^\d+$/.test(t))return {op:'CONST',v:Number(t)};
+      if(t==='M'&&ver()==='['){sig();const e=nivel0();if(sig()!==']')throw new ErrE('falta el «]» de M[…]');return {op:'MEM',k:[e]};}
+      if(/^[A-Za-z_]/.test(t))return {op:'REG',v:t};
+      if(t==='('){const e=nivel0();if(sig()!==')')throw new ErrE('falta el «)»');return e;}
+      if(t==='-'){const a=atomo();return a.op==='CONST'?{op:'CONST',v:-a.v}:{op:'SUB',k:[{op:'CONST',v:0},a]};}
+      throw new ErrE('no esperaba «'+t+'»');
+    }
+    function nivel2(){let a=atomo();while(ver()==='*'){sig();a={op:'MUL',k:[a,atomo()]};}return a;}
+    function nivel1(){let a=nivel2();while(ver()==='+'||ver()==='-'){const o=sig();a={op:o==='+'?'ADD':'SUB',k:[a,nivel2()]};}return a;}
+    function nivel0(){let a=nivel1();while(ver()==='<<'){sig();a={op:'SHL',k:[a,nivel1()]};}return a;}
+    const r=nivel0();
+    if(i<tk.length)throw new ErrE('sobra «'+tk[i]+'» al final');
+    return r;
+  }
+  const mostrar=n=>n.op==='CONST'?String(n.v):n.op==='REG'?n.v:n.op==='MEM'?'M['+mostrar(n.k[0])+']':'('+mostrar(n.k[0])+' '+({ADD:'+',SUB:'-',MUL:'*',SHL:'<<'})[n.op]+' '+mostrar(n.k[1])+')';
+  /* ----- patrones ----- */
+  const pot2=n=>n.op==='CONST'&&n.v>0&&(n.v&(n.v-1))===0;
+  const imm=n=>n.op==='CONST'&&n.v>=-2048&&n.v<=2047;
+  const C=(ok)=>({c:1,ok});
+  const R='r';
+  const TILES=[
+    {id:'li',   p:{op:'CONST'},                       costo:1, on:true, em:(d,r,c)=>'li   '+d+', '+c[0]},
+    {id:'add',  p:{op:'ADD',k:[R,R]},                costo:1, on:true, em:(d,r)=>'add  '+d+', '+r[0]+', '+r[1]},
+    {id:'addi', p:{op:'ADD',k:[R,C(imm)]},           costo:1, on:true, em:(d,r,c)=>'addi '+d+', '+r[0]+', '+c[0]},
+    {id:'sub',  p:{op:'SUB',k:[R,R]},                costo:1, on:true, em:(d,r)=>'sub  '+d+', '+r[0]+', '+r[1]},
+    {id:'subi', p:{op:'SUB',k:[R,C(imm)]},           costo:1, on:true, ej:'addi d, a, -c',em:(d,r,c)=>'addi '+d+', '+r[0]+', '+(-c[0])},
+    {id:'mul',  p:{op:'MUL',k:[R,R]},                costo:3, on:true, em:(d,r)=>'mul  '+d+', '+r[0]+', '+r[1]},
+    {id:'slli*',p:{op:'MUL',k:[R,C(pot2)]},          costo:1, on:true, ej:'slli d, a, k  (c = 2^k)',em:(d,r,c)=>'slli '+d+', '+r[0]+', '+Math.log2(c[0])},
+    {id:'slli', p:{op:'SHL',k:[R,C(n=>n.op==='CONST'&&n.v>=0&&n.v<64)]}, costo:1, on:true, em:(d,r,c)=>'slli '+d+', '+r[0]+', '+c[0]},
+    {id:'sll',  p:{op:'SHL',k:[R,R]},                costo:1, on:true, em:(d,r)=>'sll  '+d+', '+r[0]+', '+r[1]},
+    {id:'ld',   p:{op:'MEM',k:[R]},                  costo:1, on:true, em:(d,r)=>'ld   '+d+', 0('+r[0]+')'},
+    {id:'ld+',  p:{op:'MEM',k:[{op:'ADD',k:[R,C(imm)]}]}, costo:1, on:true, em:(d,r,c)=>'ld   '+d+', '+c[0]+'('+r[0]+')'},
+    {id:'shNadd',p:{op:'ADD',k:[{op:'MUL',k:[R,C(n=>pot2(n)&&n.v<=8)]},R]}, costo:1, on:false, zba:true, ej:'shNadd d, a, b  (N = log2 c)',em:(d,r,c)=>'sh'+Math.log2(c[0])+'add '+d+', '+r[0]+', '+r[1]},
+    {id:'shNadd<<',p:{op:'ADD',k:[{op:'SHL',k:[R,C(n=>n.op==='CONST'&&n.v>=1&&n.v<=3)]},R]}, costo:1, on:false, zba:true, ej:'shNadd d, a, b  (N = c)',em:(d,r,c)=>'sh'+c[0]+'add '+d+', '+r[0]+', '+r[1]},
+    {id:'addm', p:{op:'ADD',k:[R,{op:'MEM',k:[R]}]}, costo:3, on:false, jug:true, em:(d,r)=>'addm '+d+', '+r[0]+', ('+r[1]+')'}
+  ];
+  /* cuántos nodos cubre un patrón */
+  const cubre=p=>p===R?0:1+(p.k?p.k.reduce((s,x)=>s+cubre(x),0):0);
+  TILES.forEach(t=>{t.n=cubre(t.p);});
+  /* unifica un patrón con un nodo: devuelve {r:[subárboles], c:[constantes], nodos:[cubiertos]} o null */
+  function casar(p,n){
+    if(p===R)return {r:[n],c:[],nodos:[]};
+    if(p.c){return p.ok(n)?{r:[],c:[n.v],nodos:[n]}:null;}
+    if(p.op!==n.op)return null;
+    if(!p.k)return {r:[],c:n.op==='CONST'?[n.v]:[],nodos:[n]};
+    const ordenes=(n.op==='ADD'||n.op==='MUL')?[[0,1],[1,0]]:[[0,1]];
+    for(const o of ordenes){
+      const acc={r:[],c:[],nodos:[n]};let ok=true;
+      for(let i=0;i<p.k.length&&ok;i++){
+        const s=casar(p.k[i],n.k[o[i]]);
+        if(!s)ok=false;else{acc.r.push(...s.r);acc.c.push(...s.c);acc.nodos.push(...s.nodos);}
+      }
+      if(ok)return acc;
+    }
+    return null;
+  }
+  const activos=()=>TILES.filter(t=>t.on);
+  /* ----- óptimo: programación dinámica sobre el árbol ----- */
+  function optimo(n,memo){
+    if(memo.has(n))return memo.get(n);
+    let res;
+    if(n.op==='REG')res={costo:0,t:null,m:{r:[],c:[],nodos:[n]}};
+    else{
+      res={costo:Infinity};
+      for(const t of activos()){
+        const m=casar(t.p,n);if(!m)continue;
+        let c=t.costo;for(const s of m.r)c+=optimo(s,memo).costo;
+        if(c<res.costo)res={costo:c,t,m};
+      }
+    }
+    memo.set(n,res);return res;
+  }
+  /* ----- maximal munch: de arriba abajo, el patrón que cubre más nodos (a igualdad, el de menor costo) ----- */
+  function munch(n){
+    if(n.op==='REG')return {costo:0,t:null,m:{r:[],c:[],nodos:[n]},hijos:[]};
+    let mejor=null;
+    for(const t of activos()){
+      const m=casar(t.p,n);if(!m)continue;
+      if(!mejor||t.n>mejor.t.n||(t.n===mejor.t.n&&t.costo<mejor.t.costo))mejor={t,m};
+    }
+    if(!mejor)throw new ErrE('ningún patrón cubre el nodo '+n.op+': activa alguno');
+    const hijos=mejor.m.r.map(munch);
+    return {costo:mejor.t.costo+hijos.reduce((s,h)=>s+h.costo,0),t:mejor.t,m:mejor.m,hijos};
+  }
+  function elegir(n,memo){const o=optimo(n,memo);return {costo:o.costo,t:o.t,m:o.m,hijos:o.t===null?[]:o.m.r.map(s=>elegir(s,memo))};}
+  /* ----- dibujo del árbol ----- */
+  const PAL=[['--c-red','--c-red-s'],['--c-enl','--c-enl-s'],['--c-fis','--c-fis-s'],['--c-tra','--c-tra-s'],['--c-apl','--c-apl-s'],['--d-casa','--d-casa-s']];
+  const NS='http://www.w3.org/2000/svg';
+  const el=(n,a,t)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!==undefined)e.textContent=t;return e;};
+  const et=n=>n.op==='CONST'?String(n.v):n.op==='REG'?n.v:({ADD:'+',SUB:'−',MUL:'×',SHL:'<<',MEM:'M'})[n.op];
+  function dibujar(host,arbol,sel){
+    /* qué instrucción cubre cada nodo */
+    const dueno=new Map();let idx=0;const insts=[];
+    (function rec(s){
+      if(s.t!==null){const id=idx++;insts.push(s);s.m.nodos.forEach(n=>dueno.set(n,id));}
+      s.hijos.forEach(rec);
+    })(sel);
+    /* disposición: hojas en orden, profundidad hacia abajo */
+    let hoja=0;const pos=new Map();let prof=0;
+    (function lay(n,d){
+      prof=Math.max(prof,d);
+      if(!n.k){pos.set(n,[hoja++,d]);return;}
+      n.k.forEach(h=>lay(h,d+1));
+      const xs=n.k.map(h=>pos.get(h)[0]);
+      pos.set(n,[(Math.min(...xs)+Math.max(...xs))/2,d]);
+    })(arbol,0);
+    const dx=62,dy=56,W=Math.max(1,hoja)*dx+16,H=(prof+1)*dy+24;
+    const s=el('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':'Árbol de la expresión cubierto con '+insts.length+' instrucciones; cada color es una instrucción'});
+    const P=n=>[8+dx/2+pos.get(n)[0]*dx,16+pos.get(n)[1]*dy];
+    (function aristas(n){if(n.k)n.k.forEach(h=>{const a=P(n),b=P(h);s.appendChild(el('line',{x1:a[0],y1:a[1],x2:b[0],y2:b[1],class:'l122-ar'}));aristas(h);});})(arbol);
+    (function nodos(n){
+      const p=P(n),id=dueno.get(n);
+      const fondo=id===undefined?['--muted','--card']:PAL[id%PAL.length];
+      s.appendChild(el('rect',{x:p[0]-20,y:p[1]-14,width:40,height:28,rx:id===undefined?14:6,class:'l122-nd',style:'fill:var('+fondo[1]+');stroke:var('+fondo[0]+')'}));
+      s.appendChild(el('text',{x:p[0],y:p[1],class:'l122-txt'},et(n)));
+      if(n.k)n.k.forEach(nodos);
+    })(arbol);
+    host.innerHTML='';host.appendChild(s);
+    return insts;
+  }
+  function listado(sel,arbol){
+    const lineas=[];let k=0;
+    (function rec(s,nodo){
+      if(s.t===null)return nodo.v;
+      const regs=s.hijos.map((h,i)=>rec(h,s.m.r[i]));
+      const d='v'+(++k);
+      lineas.push(s.t.em(d,regs,s.m.c));
+      return d;
+    })(sel,arbol);
+    return lineas;
+  }
+  /* ----- tabla de patrones ----- */
+  function tabla(){
+    let h='<table><tr><th>activo</th><th>patrón</th><th>instrucción</th><th>nodos</th><th>costo</th></tr>';
+    TILES.forEach((t,i)=>{
+      const p=(x)=>x===R?'r':x.c?'c':x.op+(x.k?'('+x.k.map(p).join(', ')+')':'');
+      let ejemplo=t.em('d',['a','b'],['c']);if(/NaN/.test(ejemplo))ejemplo=t.ej;
+      h+='<tr><td><input type="checkbox" data-i="'+i+'" '+(t.on?'checked':'')+' aria-label="Activar '+t.id+'"></td><td>'+p(t.p)+'</td><td>'+ejemplo.replace(/</g,'&lt;')+(t.zba?' (Zba)':'')+(t.jug?' (de juguete)':'')+'</td><td>'+t.n+'</td><td><input type="number" min="1" max="9" value="'+t.costo+'" data-c="'+i+'" aria-label="Costo de '+t.id+'"></td></tr>';
+    });
+    q('#l122-tab').innerHTML=h+'</table>';
+    q('#l122-tab').querySelectorAll('input[type=checkbox]').forEach(x=>x.addEventListener('change',()=>{TILES[Number(x.dataset.i)].on=x.checked;correr();}));
+    q('#l122-tab').querySelectorAll('input[type=number]').forEach(x=>x.addEventListener('input',()=>{const v=Number(x.value);if(v>=1&&v<=9){TILES[Number(x.dataset.c)].costo=v;correr();}}));
+  }
+  const EJ=['M[p + 8] + x * 4','x * 8 + y * 2 + 100','M[M[p] + 16] - 1','(a + b) * 4 + M[q]','M[p] + M[q]'];
+  function correr(){
+    const out=q('#l122-out span');
+    try{
+      const arbol=leer(q('#l122-e').value);
+      const sm=munch(arbol),so=elegir(arbol,new Map());
+      if(!isFinite(so.costo))throw new ErrE('no hay patrones que cubran la expresión: activa alguno');
+      const i1=dibujar(q('#l122-v1'),arbol,sm),i2=dibujar(q('#l122-v2'),arbol,so);
+      q('#l122-a1').textContent=listado(sm,arbol).join('\n');
+      q('#l122-a2').textContent=listado(so,arbol).join('\n');
+      let m='<b>Maximal munch</b>: '+i1.length+' instrucción'+(i1.length===1?'':'es')+', costo <b>'+sm.costo+'</b>. <b>Óptimo</b>: '+i2.length+' instrucción'+(i2.length===1?'':'es')+', costo <b>'+so.costo+'</b>. ';
+      if(sm.costo>so.costo)m+='<span class="warn">El patrón más grande no es el más barato: maximal munch paga '+(sm.costo-so.costo)+' de más.</span> Elegir lo más grande en cada nodo es una decisión local; la programación dinámica compara, para cada subárbol, el costo total de cada patrón.';
+      else m+='Aquí coinciden: con estos costos, el patrón que cubre más nodos también es el más barato. Prueba a activar <code>addm</code> o a apagar <code>slli*</code>: la multiplicación por una potencia de dos pasa de <code>slli</code> a <code>mul</code>.';
+      out.innerHTML=m;
+    }catch(e){
+      if(e instanceof ErrE){out.innerHTML='<span class="warn">'+e.message.replace(/</g,'&lt;')+'</span>';}else throw e;
+    }
+  }
+  const chips=q('#l122-ch');
+  EJ.forEach(x=>{const b=document.createElement('button');b.type='button';b.textContent=x;b.addEventListener('click',()=>{q('#l122-e').value=x;correr();});chips.appendChild(b);});
+  /* interruptores rápidos: Zba y la instrucción compuesta */
+  const rap=document.createElement('div');rap.className='opciones';
+  rap.innerHTML='<label><span><input type="checkbox" id="l122-zba"> Extensión Zba (<code>sh1add</code>, <code>sh2add</code>, <code>sh3add</code>)</span></label><label><span><input type="checkbox" id="l122-jug"> Instrucción compuesta cara <code>addm</code> (de juguete)</span></label>';
+  q('#l122-ch').after(rap);
+  rap.querySelector('#l122-zba').addEventListener('change',e=>{TILES.filter(t=>t.zba).forEach(t=>{t.on=e.target.checked;});tabla();correr();});
+  rap.querySelector('#l122-jug').addEventListener('change',e=>{TILES.filter(t=>t.jug).forEach(t=>{t.on=e.target.checked;});tabla();correr();});
+  q('#l122-e').addEventListener('input',correr);
+  q('#l122-e').value=EJ[0];tabla();correr();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="12-lab-1"]');
+  const q=s=>raiz.querySelector(s);
+  /* ===== de ceibac.js: operandos y recorridos de la RI ===== */
+const esLit = (o) => typeof o === 'string' && /^(-?\d+|true|false|\[\]|\(\))$/.test(o);
+
+function usosIns(i) {
+  const v = [];
+  const a = (x) => { if (typeof x === 'string' && !esLit(x)) v.push(x); };
+  switch (i.k) {
+    case 'copia': case 'neg': case 'no': case 'campo': case 'etiqueta': case 'es_vacia': case 'ref': case 'leer': a(i.a); break;
+    case 'bin': case 'cons': case 'escribir': a(i.a); a(i.b); break;
+    case 'tupla': i.args.forEach(a); break;
+    case 'ctor': if (i.a !== null && i.a !== undefined) a(i.a); break;
+    case 'clausura': i.libres.forEach(a); break;
+    case 'llamar': i.args.forEach(a); break;
+    case 'llamar_clo': case 'aplicar': a(i.c); i.args.forEach(a); break;
+    case 'phi': i.args.forEach(x => a(x.v)); break;
+  }
+  return v;
+}
+function usosTerm(t) {
+  if (t.k === 'si') return esLit(t.c) ? [] : [t.c];
+  if (t.k === 'ret') return esLit(t.a) ? [] : [t.a];
+  return [];
+}
+const defIns = (i) => (i.k === 'escribir' ? null : i.dest);
+function sucesores(b) {
+  const t = b.term;
+  if (t.k === 'ir') return [t.a];
+  if (t.k === 'si') return t.a === t.b ? [t.a] : [t.a, t.b];
+  return [];
+}
+
+  /* ===== de ceibac.js: impresión de la RI ===== */
+function mostrarIns(i) {
+  const L = (xs) => xs.join(', ');
+  switch (i.k) {
+    case 'copia': return i.dest + ' = ' + i.a;
+    case 'bin': return i.dest + ' = ' + i.a + ' ' + i.o + ' ' + i.b;
+    case 'neg': return i.dest + ' = - ' + i.a;
+    case 'no': return i.dest + ' = not ' + i.a;
+    case 'cons': return i.dest + ' = cons ' + i.a + ', ' + i.b;
+    case 'tupla': return i.dest + ' = tupla ' + L(i.args);
+    case 'ctor': return i.dest + ' = ctor ' + i.K + (i.a !== null && i.a !== undefined ? ', ' + i.a : '');
+    case 'campo': return i.dest + ' = campo ' + i.a + ', ' + i.i;
+    case 'etiqueta': return i.dest + ' = etiqueta ' + i.a;
+    case 'es_vacia': return i.dest + ' = es_vacia ' + i.a;
+    case 'clausura': return i.dest + ' = clausura ' + i.f + ', [' + L(i.libres) + ']';
+    case 'llamar': return i.dest + ' = llamar ' + i.f + '(' + L(i.args) + ')';
+    case 'llamar_clo': return i.dest + ' = llamar_clo ' + i.c + '(' + L(i.args) + ')';
+    case 'aplicar': return i.dest + ' = aplicar ' + i.c + '(' + L(i.args) + ')';
+    case 'ref': return i.dest + ' = ref ' + i.a;
+    case 'leer': return i.dest + ' = leer ' + i.a;
+    case 'escribir': return 'escribir ' + i.a + ', ' + i.b;
+    case 'phi': return i.dest + ' = φ(' + i.args.map(x => x.b + ': ' + x.v).join(', ') + ')';
+  }
+  return '?';
+}
+function mostrarTerm(t) {
+  switch (t.k) {
+    case 'ir': return 'ir ' + t.a;
+    case 'si': return 'si ' + t.c + ' ir ' + t.a + ' sino ' + t.b;
+    case 'ret': return 'ret ' + t.a;
+    case 'error': return 'error "' + t.msg + '"';
+  }
+  return '?';
+}
+function mostrarFuncionRI(f) {
+  const l = ['fun ' + f.nombre + '(' + f.params.join(', ') + '):'];
+  for (const b of f.bloques) {
+    l.push('  ' + b.id + ':');
+    for (const i of b.instrs) l.push('    ' + mostrarIns(i));
+    l.push('    ' + mostrarTerm(b.term));
+  }
+  return l.join('\n');
+}
+  /* ===== de ceibac.js: grafo de flujo, dominadores y bucles ===== */
+const numB = (id) => Number(id.slice(1));
+const porNum = (a, b) => numB(a) - numB(b);
+
+/* grafoDeFlujo(f) -> { entrada, nodos, sucesores, predecesores, aristas } (ids 'B0', 'B1'…) */
+function grafoDeFlujo(f) {
+  const nodos = f.bloques.map(b => b.id);
+  const sucesoresG = {}, predecesores = {}; const aristas = [];
+  nodos.forEach(n => { sucesoresG[n] = []; predecesores[n] = []; });
+  for (const b of f.bloques) for (const s of sucesores(b)) { sucesoresG[b.id].push(s); predecesores[s].push(b.id); aristas.push([b.id, s]); }
+  nodos.forEach(n => predecesores[n].sort(porNum));
+  return { entrada: nodos[0], nodos, sucesores: sucesoresG, predecesores, aristas };
+}
+
+/* dominadores(f): algoritmo iterativo de Cooper, Harvey y Kennedy sobre el orden inverso del recorrido en
+   profundidad. Devuelve { idom, rpo, iteraciones, hijos, domina(a, b) }. idom[entrada] = null. */
+function dominadores(f) {
+  const g = grafoDeFlujo(f);
+  const visto = new Set(), post = [];
+  (function dfs(n) { visto.add(n); for (const s of g.sucesores[n]) if (!visto.has(s)) dfs(s); post.push(n); })(g.entrada);
+  const rpo = post.slice().reverse();
+  const num = new Map(post.map((n, i) => [n, i])); // número de postorden
+  const idom = new Map([[g.entrada, g.entrada]]);
+  const intersecta = (a, b) => {
+    while (a !== b) { while (num.get(a) < num.get(b)) a = idom.get(a); while (num.get(b) < num.get(a)) b = idom.get(b); }
+    return a;
+  };
+  let iteraciones = 0;
+  for (let cambio = true; cambio;) {
+    cambio = false; iteraciones++;
+    for (const b of rpo) {
+      if (b === g.entrada) continue;
+      let nuevo = null;
+      for (const p of g.predecesores[b]) if (idom.has(p)) nuevo = nuevo === null ? p : intersecta(p, nuevo);
+      if (nuevo !== null && idom.get(b) !== nuevo) { idom.set(b, nuevo); cambio = true; }
+    }
+  }
+  const idomObj = {}, hijosObj = {};
+  g.nodos.forEach(n => { hijosObj[n] = []; });
+  for (const n of g.nodos) {
+    if (!idom.has(n)) continue; // inalcanzable
+    idomObj[n] = n === g.entrada ? null : idom.get(n);
+    if (n !== g.entrada) hijosObj[idom.get(n)].push(n);
+  }
+  g.nodos.forEach(n => hijosObj[n].sort(porNum));
+  const domina = (a, b) => { for (let x = b; x !== null && x !== undefined; x = idomObj[x]) { if (x === a) return true; if (x === g.entrada) break; } return false; };
+  return { idom: idomObj, rpo, iteraciones, hijos: hijosObj, domina };
+}
+
+/* fronterasDeDominancia(f) -> { Bk: [bloques] } (Cooper, Harvey y Kennedy: se sube desde cada predecesor) */
+function bucles(f) {
+  const g = grafoDeFlujo(f), d = dominadores(f); const res = [];
+  for (const [u, v] of g.aristas) {
+    if (!d.domina(v, u)) continue;
+    const cuerpo = new Set([v, u]); const pila = [u];
+    while (pila.length) { const x = pila.pop(); if (x === v) continue; for (const p of g.predecesores[x]) if (!cuerpo.has(p)) { cuerpo.add(p); pila.push(p); } }
+    res.push({ encabezado: v, retorno: u, cuerpo: [...cuerpo].sort(porNum) });
+  }
+  return res;
+}
+function profundidadDeBucle(f) {
+  const prof = {}; f.bloques.forEach(b => { prof[b.id] = 0; });
+  for (const l of bucles(f)) for (const b of l.cuerpo) prof[b]++;
+  return prof;
+}
+  /* ===== de ceibac.js: variables vivas, interferencia y coloración (cap. 12) ===== */
+/* ================= Variables vivas (cap. 8) ================= */
+/* vivas(f) -> { entrada:{Bk:[v]}, salida:{Bk:[v]}, usos, defs, iteraciones, orden }
+   Análisis hacia atrás: salida[B] = ∪ entrada[S] (S sucesor); entrada[B] = usos[B] ∪ (salida[B] − defs[B]).
+   Se recorre en orden inverso de bloques hasta que nada cambia; iteraciones cuenta también la pasada final. */
+function vivas(f) {
+  const orden = []; const visto = new Set(); const vista = (v) => { if (!visto.has(v)) { visto.add(v); orden.push(v); } };
+  f.params.forEach(vista);
+  for (const b of f.bloques) { for (const i of b.instrs) { usosIns(i).forEach(vista); const d = defIns(i); if (d) vista(d); } usosTerm(b.term).forEach(vista); }
+  const usos = {}, defs = {}, phiUsos = {}, phiDefs = {};
+  for (const b of f.bloques) {
+    const u = new Set(), d = new Set(); phiDefs[b.id] = new Set();
+    for (const i of b.instrs) {
+      if (i.k === 'phi') { phiDefs[b.id].add(i.dest); d.add(i.dest); continue; }
+      for (const x of usosIns(i)) if (!d.has(x)) u.add(x);
+      const df = defIns(i); if (df) d.add(df);
+    }
+    for (const x of usosTerm(b.term)) if (!d.has(x)) u.add(x);
+    usos[b.id] = u; defs[b.id] = d;
+  }
+  // usos de φ: viven al final del predecesor correspondiente
+  const usosPhiEn = {}; f.bloques.forEach(b => { usosPhiEn[b.id] = new Set(); });
+  for (const b of f.bloques) for (const i of b.instrs) if (i.k === 'phi') for (const a of i.args) if (!esLit(a.v) && a.v) usosPhiEn[a.b].add(a.v);
+  const ent = {}, sal = {}; f.bloques.forEach(b => { ent[b.id] = new Set(); sal[b.id] = new Set(); });
+  let iteraciones = 0;
+  for (let cambio = true; cambio;) {
+    cambio = false; iteraciones++;
+    for (let k = f.bloques.length - 1; k >= 0; k--) {
+      const b = f.bloques[k];
+      const s = new Set(usosPhiEn[b.id]);
+      for (const sc of sucesores(b)) for (const x of ent[sc]) s.add(x);
+      const e = new Set(usos[b.id]);
+      for (const x of s) if (!defs[b.id].has(x)) e.add(x);
+      if (e.size !== ent[b.id].size || s.size !== sal[b.id].size || [...e].some(x => !ent[b.id].has(x)) || [...s].some(x => !sal[b.id].has(x))) cambio = true;
+      ent[b.id] = e; sal[b.id] = s;
+    }
+  }
+  const ord = (set) => [...set].sort((a, b) => orden.indexOf(a) - orden.indexOf(b));
+  const aObj = (o) => { const r = {}; for (const k of Object.keys(o)) r[k] = ord(o[k]); return r; };
+  return { entrada: aObj(ent), salida: aObj(sal), usos: aObj(usos), defs: aObj(defs), iteraciones, orden };
+}
+
+/* ================= Interferencia y coloración (cap. 12) ================= */
+/* interferencia(f) -> { nodos, adj:{v:[w]}, aristas:[[v,w]], costo:{v}, grado:{v} }
+   Dos variables interfieren si una se define mientras la otra está viva (salvo en una copia entre ellas).
+   El costo de derramar v es la suma de (usos + definiciones) ponderada por 10^profundidad de bucle. */
+function interferencia(f) {
+  const v = vivas(f); const prof = profundidadDeBucle(f);
+  const adj = new Map(); const nodos = v.orden.slice();
+  nodos.forEach(n => adj.set(n, new Set()));
+  const arista = (a, b) => { if (a !== b) { adj.get(a).add(b); adj.get(b).add(a); } };
+  const costo = {}; nodos.forEach(n => { costo[n] = 0; });
+  f.params.forEach(p => { costo[p] += 1; });
+  for (const b of f.bloques) {
+    const w = Math.pow(10, prof[b.id]);
+    const vivo = new Set(v.salida[b.id]);
+    for (const x of usosTerm(b.term)) { vivo.add(x); costo[x] += w; }
+    for (let k = b.instrs.length - 1; k >= 0; k--) {
+      const i = b.instrs[k];
+      if (i.k === 'phi') { vivo.delete(i.dest); continue; }
+      const d = defIns(i);
+      if (d) {
+        costo[d] += w;
+        for (const x of vivo) if (!(i.k === 'copia' && i.a === x)) arista(d, x);
+        vivo.delete(d);
+      }
+      for (const x of usosIns(i)) { vivo.add(x); costo[x] += w; }
+    }
+  }
+  const entrada = new Set(v.entrada[f.bloques[0].id]);
+  const todos = [...entrada]; for (let a = 0; a < todos.length; a++) for (let b = a + 1; b < todos.length; b++) arista(todos[a], todos[b]);
+  const adjObj = {}, aristas = [], grado = {};
+  for (const n of nodos) { adjObj[n] = [...adj.get(n)].sort((a, b) => nodos.indexOf(a) - nodos.indexOf(b)); grado[n] = adjObj[n].length; }
+  for (const n of nodos) for (const m of adjObj[n]) if (nodos.indexOf(n) < nodos.indexOf(m)) aristas.push([n, m]);
+  return { nodos, adj: adjObj, aristas, costo, grado };
+}
+
+/* colorear(grafo, k, {variante}) -> { k, variante, colores:{v:c}, derramadas:[v], pasos:[texto] }
+   Chaitin: se simplifica (se quita y apila) un nodo de grado < k; si no hay, se elige el de menor costo/grado y se
+   DERRAMA de inmediato. Briggs (optimista): se apila ese nodo como candidato y se decide al colorear: si al
+   desapilarlo algún color queda libre, no se derrama. */
+function colorear(grafo, k, opciones) {
+  const variante = (opciones && opciones.variante) || 'chaitin';
+  const restantes = new Set(grafo.nodos);
+  const grado = (n) => grafo.adj[n].filter(m => restantes.has(m)).length;
+  const pila = []; const derramadas = []; const pasos = [];
+  while (restantes.size) {
+    let elegido = null;
+    for (const n of grafo.nodos) if (restantes.has(n) && grado(n) < k) { elegido = n; break; }
+    if (elegido !== null) { pasos.push('simplificar ' + elegido + ' (grado ' + grado(elegido) + ' < ' + k + ')'); pila.push({ n: elegido, candidato: false }); restantes.delete(elegido); continue; }
+    let mejor = null, mejorR = Infinity;
+    for (const n of grafo.nodos) if (restantes.has(n)) { const r = grafo.costo[n] / grado(n); if (r < mejorR) { mejorR = r; mejor = n; } }
+    const detalle = mejor + ' (costo ' + grafo.costo[mejor] + ' / grado ' + grado(mejor) + ' = ' + Math.round(mejorR * 100) / 100 + ')';
+    restantes.delete(mejor);
+    if (variante === 'briggs') { pasos.push('candidato a derrame ' + detalle + ': se apila'); pila.push({ n: mejor, candidato: true }); }
+    else { pasos.push('derramar ' + detalle); derramadas.push(mejor); }
+  }
+  const colores = {};
+  while (pila.length) {
+    const { n, candidato } = pila.pop();
+    const usados = new Set(grafo.adj[n].filter(m => colores[m] !== undefined).map(m => colores[m]));
+    let c = 0; while (usados.has(c)) c++;
+    if (c < k) { colores[n] = c; pasos.push('colorear ' + n + ' con ' + c + (candidato ? ' (el candidato sí cabe)' : '')); }
+    else { derramadas.push(n); pasos.push('derramar ' + n + ': los ' + k + ' colores están en uso por sus vecinos'); }
+  }
+  return { k, variante, colores, derramadas, pasos };
+}
+  /* ===== Lector del texto de la RI (el formato de mostrarFuncionRI) ===== */
+  class ErrRI extends Error{}
+  const OPS=['==','!=','<=','>=','<','>','+','-','*','/','%'];
+  function partirArgs(s){return s.trim()===''?[]:s.split(',').map(x=>x.trim());}
+  function leerRI(texto){
+    const lineas=texto.split('\n');
+    let f=null,b=null;
+    const id=/^[A-Za-z_][A-Za-z_0-9']*$/;
+    const val=x=>{if(!(id.test(x)||esLit(x)))throw new ErrRI('«'+x+'» no es una variable ni un literal');return x;};
+    for(let n=0;n<lineas.length;n++){
+      const raw=lineas[n].replace(/--.*$/,'').trim();
+      if(!raw)continue;
+      const err=m=>new ErrRI('Línea '+(n+1)+': '+m);
+      try{
+        let m;
+        if((m=raw.match(/^fun\s+([A-Za-z_][A-Za-z_0-9']*)\s*\((.*)\)\s*:$/))){
+          if(f)throw new ErrRI('esta herramienta analiza una función a la vez: deja solo una «fun»');
+          f={nombre:m[1],params:partirArgs(m[2]).map(val),bloques:[]};continue;
+        }
+        if(!f)throw new ErrRI('el texto debe empezar con  fun nombre(p1, p2):');
+        if((m=raw.match(/^(B\d+):$/))){b={id:m[1],instrs:[],term:null};f.bloques.push(b);continue;}
+        if(!b)throw new ErrRI('antes de las instrucciones falta una etiqueta de bloque, por ejemplo  B0:');
+        if(b.term)throw new ErrRI('el bloque '+b.id+' ya terminó: después de ir, si o ret solo puede venir otra etiqueta');
+        if((m=raw.match(/^ir\s+(B\d+)$/))){b.term={k:'ir',a:m[1]};continue;}
+        if((m=raw.match(/^si\s+(\S+)\s+ir\s+(B\d+)\s+sino\s+(B\d+)$/))){b.term={k:'si',c:val(m[1]),a:m[2],b:m[3]};continue;}
+        if((m=raw.match(/^ret\s+(\S+)$/))){b.term={k:'ret',a:val(m[1])};continue;}
+        if((m=raw.match(/^error\s+"(.*)"$/))){b.term={k:'error',msg:m[1]};continue;}
+        if((m=raw.match(/^escribir\s+(\S+)\s*,\s*(\S+)$/))){b.instrs.push({k:'escribir',a:val(m[1]),b:val(m[2])});continue;}
+        if(!(m=raw.match(/^([A-Za-z_][A-Za-z_0-9']*)\s*=\s*(.+)$/)))throw err('no entiendo «'+raw+'»');
+        const dest=m[1],r=m[2].trim();let k;
+        if((k=r.match(/^cons\s+(\S+)\s*,\s*(\S+)$/)))b.instrs.push({k:'cons',dest,a:val(k[1]),b:val(k[2])});
+        else if((k=r.match(/^campo\s+(\S+)\s*,\s*(\d+)$/)))b.instrs.push({k:'campo',dest,a:val(k[1]),i:Number(k[2])});
+        else if((k=r.match(/^(es_vacia|etiqueta|ref|leer)\s+(\S+)$/)))b.instrs.push({k:k[1],dest,a:val(k[2])});
+        else if((k=r.match(/^tupla\s+(.*)$/)))b.instrs.push({k:'tupla',dest,args:partirArgs(k[1]).map(val)});
+        else if((k=r.match(/^(llamar|llamar_clo|aplicar)\s+([A-Za-z_][A-Za-z_0-9']*)\s*\((.*)\)$/)))b.instrs.push(k[1]==='llamar'?{k:'llamar',dest,f:k[2],args:partirArgs(k[3]).map(val)}:{k:k[1],dest,c:k[2],args:partirArgs(k[3]).map(val)});
+        else if((k=r.match(/^not\s+(\S+)$/)))b.instrs.push({k:'no',dest,a:val(k[1])});
+        else if((k=r.match(/^-\s+(\S+)$/)))b.instrs.push({k:'neg',dest,a:val(k[1])});
+        else if((k=r.match(/^(\S+)\s+(==|!=|<=|>=|<|>|\+|-|\*|\/|%)\s+(\S+)$/)))b.instrs.push({k:'bin',dest,o:k[2],a:val(k[1]),b:val(k[3])});
+        else if(/^\S+$/.test(r))b.instrs.push({k:'copia',dest,a:val(r)});
+        else throw err('no entiendo «'+raw+'»');
+      }catch(e){if(e instanceof ErrRI&&!/^Línea/.test(e.message))throw new ErrRI('Línea '+(n+1)+': '+e.message);throw e;}
+    }
+    if(!f)throw new ErrRI('el texto está vacío: escribe  fun nombre(p1, p2):  y sus bloques');
+    if(!f.bloques.length)throw new ErrRI('la función no tiene bloques');
+    const ids=new Set(f.bloques.map(x=>x.id));
+    for(const x of f.bloques){
+      if(!x.term)throw new ErrRI('el bloque '+x.id+' no termina en ir, si o ret');
+      for(const s of sucesores(x))if(!ids.has(s))throw new ErrRI('el bloque '+x.id+' salta a '+s+', que no existe');
+    }
+    f.bloques.forEach((x,i)=>{if(x.id!=='B'+i)throw new ErrRI('los bloques deben llamarse B0, B1, B2… en orden (aquí '+x.id+' ocupa el lugar '+i+')');});
+    return f;
+  }
+  /* ===== Funciones de partida ===== */
+  const PRE={
+    sin:{n:'sin_divisor (el ejemplo del capítulo)',t:`fun sin_divisor(n, d):
+  B0:
+    ir B1
+  B1:
+    t1 = d * d
+    t2 = t1 > n
+    si t2 ir B2 sino B3
+  B2:
+    ret true
+  B3:
+    t3 = n % d
+    t4 = t3 == 0
+    si t4 ir B4 sino B5
+  B4:
+    ret false
+  B5:
+    d = d + 1
+    ir B1`},
+    rango:{n:'rango',t:`fun rango(a, b):
+  B0:
+    t1 = a > b
+    si t1 ir B1 sino B2
+  B1:
+    ret []
+  B2:
+    t2 = a + 1
+    t3 = llamar rango(t2, b)
+    t4 = cons a, t3
+    ret t4`},
+    filter:{n:'filter',t:`fun filter(p, xs):
+  B0:
+    ir B1
+  B1:
+    t1 = es_vacia xs
+    si t1 ir B2 sino B3
+  B2:
+    ret []
+  B3:
+    x = campo xs, 0
+    resto = campo xs, 1
+    t2 = llamar_clo p(x)
+    si t2 ir B4 sino B5
+  B4:
+    t3 = llamar filter(p, resto)
+    t4 = cons x, t3
+    ret t4
+  B5:
+    xs = resto
+    ir B1`},
+    ciclo:{n:'Cuatro variables en ciclo (Briggs gana con k = 2)',t:`fun ciclo():
+  B0:
+    d = 0
+    ir B1
+  B1:
+    a = 1
+    escribir d, a
+    b = 2
+    escribir a, b
+    c = 3
+    escribir b, c
+    d = 4
+    escribir c, d
+    si d ir B1 sino B2
+  B2:
+    ret d`},
+    vivas:{n:'Muchas variables vivas a la vez',t:`fun suma(a, b, c, d, e):
+  B0:
+    t1 = a + b
+    t2 = c + d
+    t3 = t1 * t2
+    t4 = e * a
+    t5 = t3 + t4
+    t6 = t5 + b
+    t7 = t6 + c
+    t8 = t7 + d
+    ret t8`}
+  };
+  const sp=q('#l121-pre');
+  Object.keys(PRE).forEach(k=>{const o=document.createElement('option');o.value=k;o.textContent=PRE[k].n;sp.appendChild(o);});
+  const PAL=[['--c-red','--c-red-s'],['--c-enl','--c-enl-s'],['--c-fis','--c-fis-s'],['--c-tra','--c-tra-s'],['--c-apl','--c-apl-s'],['--d-casa','--d-casa-s']];
+  const REG=['t0','t1','t2','t3','t4','t5'];
+  const NS='http://www.w3.org/2000/svg';
+  const el=(n,a,t)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!==undefined)e.textContent=t;return e;};
+  const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const fmt=x=>(Math.round(x*100)/100).toString().replace('.',',');
+  let paso=0,datos=null;
+  function calcular(){
+    const f=leerRI(q('#l121-ri').value);
+    const v=vivas(f),g=interferencia(f);
+    const k=Number(q('#l121-k').value);
+    const r=colorear(g,k,{variante:q('#l121-var').value});
+    return {f,v,g,k,r};
+  }
+  /* estado del dibujo tras `n` pasos: quién ya salió del grafo, quién ya tiene color, quién se derramó */
+  function estado(d,n){
+    const fuera=new Set(),color={},der=new Set();let act=null;
+    const ps=d.r.pasos;
+    for(let i=0;i<n&&i<ps.length;i++){
+      const p=ps[i];let m;
+      act=null;
+      if((m=p.match(/^simplificar (\S+)/))){fuera.add(m[1]);act=m[1];}
+      else if((m=p.match(/^derramar (\S+) \(costo/))){fuera.add(m[1]);der.add(m[1]);act=m[1];}
+      else if((m=p.match(/^candidato a derrame (\S+)/))){fuera.add(m[1]);act=m[1];}
+      else if((m=p.match(/^colorear (\S+) con (\d+)/))){color[m[1]]=Number(m[2]);fuera.delete(m[1]);act=m[1];}
+      else if((m=p.match(/^derramar (\S+): /))){der.add(m[1]);fuera.delete(m[1]);act=m[1];}
+    }
+    /* los derramados de Chaitin se quedan fuera del grafo para siempre */
+    der.forEach(x=>fuera.add(x));
+    return {fuera,color,der,act};
+  }
+  function dibujar(){
+    const d=datos,E=estado(d,paso),g=d.g,N=g.nodos.length;
+    const W=520,H=Math.max(300,N>8?380:330),cx=W/2,cy=H/2,R=Math.min(W,H)/2-44;
+    const pos={};
+    g.nodos.forEach((n,i)=>{const a=-Math.PI/2+2*Math.PI*i/N;pos[n]=[cx+R*Math.cos(a),cy+R*Math.sin(a)];});
+    const s=el('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':'Grafo de interferencia de '+d.f.nombre+': '+N+' variables y '+g.aristas.length+' aristas; cada variable se pinta con el color de su registro o con borde discontinuo si se derrama'});
+    g.aristas.forEach(([a,b])=>{
+      const fu=E.fuera.has(a)||E.fuera.has(b);
+      s.appendChild(el('line',{x1:pos[a][0],y1:pos[a][1],x2:pos[b][0],y2:pos[b][1],class:'l121-arista'+(fu?' fuera':'')}));
+    });
+    g.nodos.forEach(n=>{
+      const c=E.color[n],cls='l121-nodo'+(E.fuera.has(n)&&c===undefined&&!E.der.has(n)?' fuera':'')+(E.der.has(n)?' der':'')+(E.act===n?' act':'');
+      const e=el('circle',{cx:pos[n][0],cy:pos[n][1],r:22,class:cls});
+      if(c!==undefined&&!E.der.has(n)){const p=PAL[c%PAL.length];e.setAttribute('style','fill:var('+p[1]+');stroke:var('+p[0]+');stroke-width:2.6');}
+      s.appendChild(e);
+      s.appendChild(el('text',{x:pos[n][0],y:pos[n][1]-(c!==undefined?5:0),class:'l121-txt'},n));
+      if(c!==undefined&&!E.der.has(n))s.appendChild(el('text',{x:pos[n][0],y:pos[n][1]+8,class:'l121-txt',style:'font-size:10px;fill:var(--muted)'},REG[c]||('r'+c)));
+      if(E.der.has(n))s.appendChild(el('text',{x:pos[n][0],y:pos[n][1]+8,class:'l121-txt',style:'font-size:10px;fill:var(--warm)'},'pila'));
+    });
+    const v=q('#l121-v');v.innerHTML='';v.appendChild(s);
+    /* tabla */
+    const fin=paso>=d.r.pasos.length;
+    let h='<table><tr><th>variable</th><th>grado</th><th>costo</th><th>c/g</th><th>reg.</th></tr>';
+    g.nodos.forEach(n=>{
+      const der=d.r.derramadas.includes(n),c=d.r.colores[n];
+      const dd=fin&&der;
+      const reg=fin?(der?'pila':(REG[c]||'r'+c)):(E.color[n]!==undefined?(REG[E.color[n]]||'r'+E.color[n]):'·');
+      h+='<tr'+(dd?' class="d"':'')+'><td>'+esc(n)+'</td><td>'+g.grado[n]+'</td><td>'+g.costo[n]+'</td><td>'+(g.grado[n]?fmt(g.costo[n]/g.grado[n]):'∞')+'</td><td>'+reg+'</td></tr>';
+    });
+    q('#l121-t').innerHTML=h+'</table>';
+    /* vivas */
+    let hv='<table><tr><th>bloque</th><th>entrada</th><th>salida</th></tr>';
+    d.f.bloques.forEach(b=>{hv+='<tr><td>'+b.id+'</td><td>{'+d.v.entrada[b.id].join(', ')+'}</td><td>{'+d.v.salida[b.id].join(', ')+'}</td></tr>';});
+    q('#l121-vv').innerHTML=hv+'</table>';
+    /* leyenda */
+    let hl='';for(let i=0;i<d.k;i++)hl+='<span style="border-color:var('+PAL[i%PAL.length][0]+')">'+REG[i]+'</span>';
+    q('#l121-ley').innerHTML=hl+'<span style="border-color:var(--warm);color:var(--warm)">pila (derrame)</span>';
+    /* lectura */
+    const ps=d.r.pasos;let m;
+    if(paso===0)m='Aún no se ha coloreado nada. La función tiene <b>'+N+'</b> variables y su grafo de interferencia <b>'+g.aristas.length+'</b> aristas; el análisis de variables vivas llegó al punto fijo en <b>'+d.v.iteraciones+'</b> pasadas. Con <b>k = '+d.k+'</b>: pulsa «Paso ▶» para simplificar el grafo.';
+    else if(!fin)m='Paso <b>'+paso+'</b> de '+ps.length+': '+esc(ps[paso-1])+'.';
+    else{
+      const dr=d.r.derramadas;
+      m=dr.length?'Con <b>k = '+d.k+'</b> se derraman <b>'+dr.map(esc).join(', ')+'</b>: van a la pila y cada uso se convierte en una carga (<code>ld</code>) y cada definición en un almacenamiento (<code>sd</code>). ':'Con <b>k = '+d.k+'</b> la coloración termina <b>sin derrames</b>: hay un registro para cada variable viva. ';
+      if(dr.length){const x=dr[0];m+=esc(x)+' tiene costo '+g.costo[x]+' y grado '+g.grado[x]+' (cociente '+fmt(g.costo[x]/g.grado[x])+'); los usos dentro de un ciclo pesan 10 veces.';}
+      else{const usados=new Set(Object.values(d.r.colores)).size;m+='Usó '+usados+' registro'+(usados===1?'':'s')+' de los '+d.k+'; los temporales de vida corta comparten color porque no interfieren.';}
+    }
+    q('#l121-out span').innerHTML=m;
+    q('#l121-kv').textContent=d.k;
+  }
+  function recalcular(todo){
+    try{
+      datos=calcular();
+      paso=todo?datos.r.pasos.length:Math.min(paso,datos.r.pasos.length);
+      dibujar();
+    }catch(e){
+      if(e instanceof ErrRI){q('#l121-out span').innerHTML='<span class="warn">'+esc(e.message)+'</span>';datos=null;}
+      else throw e;
+    }
+  }
+  sp.addEventListener('change',()=>{q('#l121-ri').value=PRE[sp.value].t;paso=0;recalcular(true);});
+  q('#l121-ri').addEventListener('input',()=>{paso=0;recalcular(true);});
+  q('#l121-k').addEventListener('input',()=>{recalcular(true);});
+  q('#l121-var').addEventListener('change',()=>{recalcular(true);});
+  q('#l121-ini').addEventListener('click',()=>{if(!datos)return;paso=0;dibujar();});
+  q('#l121-ant').addEventListener('click',()=>{if(!datos)return;paso=Math.max(0,paso-1);dibujar();});
+  q('#l121-sig').addEventListener('click',()=>{if(!datos)return;paso=Math.min(datos.r.pasos.length,paso+1);dibujar();});
+  q('#l121-fin').addEventListener('click',()=>{if(!datos)return;paso=datos.r.pasos.length;dibujar();});
+  q('#l121-ri').value=PRE.sin.t;recalcular(true);
+})();
+</script>
+</body>
+</html>
