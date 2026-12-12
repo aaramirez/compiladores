@@ -1,0 +1,40 @@
+# Compiladores
+
+> Cómo se traduce un lenguaje a código que ejecuta la máquina: análisis léxico y sintáctico LL y LR, análisis semántico, representación intermedia y SSA, optimizaciones, asignación de registros, WebAssembly, recolección de basura, JIT y LLVM, compilando Ceiba, el lenguaje diseñado en Lenguajes de programación.
+
+Curso visual e interactivo de Alexander A. Ramírez M., con licencia CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/deed.es). Sitio: https://aaramirez.github.io/compiladores/
+
+Cada página tiene su versión en Markdown (el mismo nombre con .md). El curso entero en un solo archivo: https://aaramirez.github.io/compiladores/curso-completo.md
+
+## Tabla de contenido
+
+- [Tabla de contenido](https://aaramirez.github.io/compiladores/temario.md)
+
+## Parte 1 · Del texto al árbol
+
+- [01. Qué hace un compilador](https://aaramirez.github.io/compiladores/01-que-hace-un-compilador.md)
+- [02. Análisis léxico](https://aaramirez.github.io/compiladores/02-analisis-lexico.md)
+- [03. Análisis LL](https://aaramirez.github.io/compiladores/03-analisis-sintactico-descendente.md)
+- [04. Análisis LR](https://aaramirez.github.io/compiladores/04-analisis-sintactico-ascendente.md)
+
+## Parte 2 · Significado y representación
+
+- [05. Análisis semántico](https://aaramirez.github.io/compiladores/05-analisis-semantico.md)
+- [06. Representación intermedia](https://aaramirez.github.io/compiladores/06-representacion-intermedia.md)
+- [07. SSA](https://aaramirez.github.io/compiladores/07-ssa.md)
+
+## Parte 3 · Optimizar
+
+- [08. Flujo de datos](https://aaramirez.github.io/compiladores/08-analisis-de-flujo-de-datos.md)
+- [09. Optimizaciones](https://aaramirez.github.io/compiladores/09-optimizaciones.md)
+
+## Parte 4 · Generar código
+
+- [10. Máquina de pila](https://aaramirez.github.io/compiladores/10-maquina-de-pila.md)
+- [11. WebAssembly](https://aaramirez.github.io/compiladores/11-webassembly.md)
+- [12. Registros](https://aaramirez.github.io/compiladores/12-seleccion-y-asignacion-de-registros.md)
+
+## Parte 5 · El tiempo de ejecución
+
+- [13. Recolección de basura](https://aaramirez.github.io/compiladores/13-recoleccion-de-basura.md)
+- [14. JIT y LLVM](https://aaramirez.github.io/compiladores/14-jit-y-llvm.md)
