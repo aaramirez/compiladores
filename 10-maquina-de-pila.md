@@ -62,7 +62,7 @@ Que esto funciona siempre es un lema pequeño, y su demostración muestra el tru
 
 **Lema 10.1** (el postorden deja un valor encima de la pila). Sea $\mathrm{cod}(e)$ el código de pila de una expresión $e$ de constantes, variables y operadores binarios, definido por $\mathrm{cod}(n) = \texttt{CONST}\ n$, $\mathrm{cod}(x) = \texttt{CARGAR}\ x$ y $\mathrm{cod}(e_1 \oplus e_2) = \mathrm{cod}(e_1)\ \mathrm{cod}(e_2)\ \mathtt{OP}_{\oplus}$. Ejecutado sobre **cualquier** pila $\sigma$, termina con la pila $\sigma\,v$, donde $v$ es el valor de $e$, sin haber tocado $\sigma$.
 
-**Demostración · [Lema 10.1](https://aaramirez.github.io/compiladores/10-maquina-de-pila.html#c10-lema-postorden).** Por inducción estructural sobre $e$, con $\sigma$ cualquiera. Si $e = n$ o $e = x$, la única instrucción empuja el valor y no toca lo de abajo. Si $e = e_1 \oplus e_2$: por hipótesis de inducción sobre $e_1$, $\mathrm{cod}(e_1)$ transforma $\sigma$ en $\sigma\,v_1$. Ahora $\mathrm{cod}(e_2)$ corre sobre la pila $\sigma\,v_1$, y la hipótesis vale para **cualquier** pila de partida, así que la deja como $\sigma\,v_1\,v_2$ y no toca $v_1$. Por último $\mathtt{OP}_\oplus$ saca dos valores y empuja $v_1 \oplus v_2$, que es el valor de $e$. $\blacksquare$
+**Demostración · [Lema 10.1](https://aaramirez.github.io/compiladores/10-maquina-de-pila.html#c10-lema-postorden).** Por inducción estructural sobre $e$, con $\sigma$ cualquiera. Si $e = n$ o $e = x$, la única instrucción empuja el valor y no toca lo de abajo. Si $e = e_1 \oplus e_2$: por hipótesis de inducción sobre $e_1$, $\mathrm{cod}(e_1)$ transforma $\sigma$ en $\sigma\,v_1$. Ahora $\mathrm{cod}(e_2)$ corre sobre la pila $\sigma\,v_1$, y la hipótesis vale para **cualquier** pila de partida, así que la deja como $\sigma\,v_1\,v_2$ y no toca $v_1$. Por último $\mathtt{OP}_\oplus$ saca dos valores y empuja $v_1 \oplus v_2$, que es el valor de $e$.
 
 ∎
 
@@ -135,7 +135,7 @@ Es el lema del postorden aplicado instrucción por instrucción: cada una de tre
 
 **Lema 10.2** (la pila está vacía entre instrucciones de la RI). En el código que genera la traducción literal, la pila de operandos del marco está vacía al empezar cada bloque y después de cada instrucción de la RI. En consecuencia, nunca supera $k$ valores, donde $k$ es el mayor número de operandos de una instrucción de la RI (en `primos.ceiba`, $k = 2$).
 
-**Demostración · [Lema 10.2](https://aaramirez.github.io/compiladores/10-maquina-de-pila.html#c10-lema-vacia).** El código de una instrucción de la RI con $m$ operandos empuja $m$ valores (cada uno, una sola instrucción), los consume la operación y deja a lo sumo un resultado, que `GUARDAR` quita; las instrucciones que no producen valor (`escribir`) consumen sus operandos sin dejar nada. Así, si la pila estaba vacía antes, queda vacía después, y en medio llegó a $m \le k$. Los terminadores consumen a lo sumo la condición o el valor devuelto. Un bloque empieza vacío porque el anterior terminó en un salto o un retorno con la pila vacía. $\blacksquare$
+**Demostración · [Lema 10.2](https://aaramirez.github.io/compiladores/10-maquina-de-pila.html#c10-lema-vacia).** El código de una instrucción de la RI con $m$ operandos empuja $m$ valores (cada uno, una sola instrucción), los consume la operación y deja a lo sumo un resultado, que `GUARDAR` quita; las instrucciones que no producen valor (`escribir`) consumen sus operandos sin dejar nada. Así, si la pila estaba vacía antes, queda vacía después, y en medio llegó a $m \le k$. Los terminadores consumen a lo sumo la condición o el valor devuelto. Un bloque empieza vacío porque el anterior terminó en un salto o un retorno con la pila vacía.
 
 ∎
 
@@ -149,7 +149,7 @@ La traducción literal es ineficiente de una manera típica: `t1 = d * d; t2 = t
 
 **Proposición 10.3** (la fusión de GUARDAR y CARGAR es correcta). Sea $t$ un temporal que la RI define una vez y usa una vez, y sea `GUARDAR t` seguido de inmediato por `CARGAR t`, dentro del mismo bloque. Borrar las dos instrucciones no cambia la pila, ni las demás variables, ni el flujo de control, ni el resultado del programa.
 
-**Demostración · [Proposición 10.3](https://aaramirez.github.io/compiladores/10-maquina-de-pila.html#c10-prop-fusion).** Con una pila $\sigma\,v$, `GUARDAR t` deja $\sigma$ y escribe $v$ en la variable $t$; `CARGAR t` empuja de nuevo $v$. El efecto neto sobre la pila es nulo y el único cambio es el contenido de $t$. Nadie más lo lee: la RI usa $t$ una sola vez, y es este `CARGAR`. Como las dos instrucciones son contiguas y están en un bloque, ningún salto puede caer entre ellas (los destinos de salto son principios de bloque). Cada vez que el código se ejecuta, esa lectura ve el valor escrito un instante antes; sin el par, el valor ya está en la pila. $\blacksquare$
+**Demostración · [Proposición 10.3](https://aaramirez.github.io/compiladores/10-maquina-de-pila.html#c10-prop-fusion).** Con una pila $\sigma\,v$, `GUARDAR t` deja $\sigma$ y escribe $v$ en la variable $t$; `CARGAR t` empuja de nuevo $v$. El efecto neto sobre la pila es nulo y el único cambio es el contenido de $t$. Nadie más lo lee: la RI usa $t$ una sola vez, y es este `CARGAR`. Como las dos instrucciones son contiguas y están en un bloque, ningún salto puede caer entre ellas (los destinos de salto son principios de bloque). Cada vez que el código se ejecuta, esa lectura ve el valor escrito un instante antes; sin el par, el valor ya está en la pila.
 
 ∎
 
@@ -216,7 +216,7 @@ Lua usa **upvalues**: la clausura apunta a la variable en la pila de su función
 
 **Proposición 10.4** (en Ceiba, capturar por copia equivale a capturar por referencia). Si ninguna variable ligada por `let` o por un parámetro cambia de valor después de ligarse, una clausura que copia el valor de cada variable libre al crearse se comporta igual que una que apunta a la variable.
 
-**Demostración · [Proposición 10.4](https://aaramirez.github.io/compiladores/10-maquina-de-pila.html#c10-prop-planas).** Una variable que no cambia tiene el mismo valor durante toda su vida, así que leer su valor en el momento de crear la clausura y leerlo cada vez que se usa dan lo mismo. En Ceiba las únicas ligaduras son `let`, `let rec`, parámetros y patrones, y ninguna se reasigna; el único estado que cambia es el contenido de una celda `ref`, que es un bloque del montículo (*heap*, la memoria de los datos que sobreviven a una llamada). Copiar la variable que contiene la `ref` copia el puntero, y la celda sigue compartida. $\blacksquare$
+**Demostración · [Proposición 10.4](https://aaramirez.github.io/compiladores/10-maquina-de-pila.html#c10-prop-planas).** Una variable que no cambia tiene el mismo valor durante toda su vida, así que leer su valor en el momento de crear la clausura y leerlo cada vez que se usa dan lo mismo. En Ceiba las únicas ligaduras son `let`, `let rec`, parámetros y patrones, y ninguna se reasigna; el único estado que cambia es el contenido de una celda `ref`, que es un bloque del montículo (*heap*, la memoria de los datos que sobreviven a una llamada). Copiar la variable que contiene la `ref` copia el puntero, y la celda sigue compartida.
 
 ∎
 

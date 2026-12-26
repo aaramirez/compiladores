@@ -122,7 +122,7 @@ barrer():
 
 **Teorema 13.2** (marcar visita exactamente las celdas alcanzables). Al terminar la fase de marcar, una celda está marcada si y solo si es alcanzable desde las raíces.
 
-**Demostración · [Teorema 13.2](https://aaramirez.github.io/compiladores/13-recoleccion-de-basura.html#c13-teo-marcar).** Solo se marca una celda que es una raíz o un campo de una celda ya marcada: por inducción sobre el orden de marcado, toda celda marcada tiene un camino desde una raíz. Al revés, si hay un camino $r \to v_1 \to \dots \to v_m$, la raíz $r$ se marca, y cada $v_i$ se marca cuando $v_{i-1}$ se recorre, porque la recursión visita todos los campos. La marca evita repetir celdas y asegura que el algoritmo termina: cada celda se marca una vez. $\blacksquare$
+**Demostración · [Teorema 13.2](https://aaramirez.github.io/compiladores/13-recoleccion-de-basura.html#c13-teo-marcar).** Solo se marca una celda que es una raíz o un campo de una celda ya marcada: por inducción sobre el orden de marcado, toda celda marcada tiene un camino desde una raíz. Al revés, si hay un camino $r \to v_1 \to \dots \to v_m$, la raíz $r$ se marca, y cada $v_i$ se marca cuando $v_{i-1}$ se recorre, porque la recursión visita todos los campos. La marca evita repetir celdas y asegura que el algoritmo termina: cada celda se marca una vez.
 
 ∎
 
@@ -165,7 +165,7 @@ El **puntero de reenvío** (*forwarding pointer*) es lo que mantiene la integrid
 
 **Teorema 13.3** (Cheney termina, y lo copiado es exactamente lo alcanzable). El recolector de Cheney termina en tiempo proporcional a la cantidad de celdas **vivas**, y al terminar el destino contiene una copia de cada celda alcanzable, una sola vez, con todos los punteros ya actualizados.
 
-**Demostración · [Teorema 13.3](https://aaramirez.github.io/compiladores/13-recoleccion-de-basura.html#c13-teo-cheney).** Invariante: las celdas del destino antes de `scan` ya tienen todos sus campos apuntando al destino; las que hay entre `scan` y `libre` están copiadas pero con campos que aún apuntan al origen (o a nada). Cada paso del bucle avanza `scan`, y `scan` nunca supera a `libre`; como cada celda alcanzable se copia a lo sumo una vez (el reenvío evita duplicar), `libre` está acotado por el tamaño de lo vivo, y el bucle termina. Al terminar, `scan = libre`: no quedan campos por revisar, y por la invariante todos apuntan al destino. Toda celda alcanzable se copió porque es una raíz o es un campo de una celda alcanzable, que fue revisada. $\blacksquare$
+**Demostración · [Teorema 13.3](https://aaramirez.github.io/compiladores/13-recoleccion-de-basura.html#c13-teo-cheney).** Invariante: las celdas del destino antes de `scan` ya tienen todos sus campos apuntando al destino; las que hay entre `scan` y `libre` están copiadas pero con campos que aún apuntan al origen (o a nada). Cada paso del bucle avanza `scan`, y `scan` nunca supera a `libre`; como cada celda alcanzable se copia a lo sumo una vez (el reenvío evita duplicar), `libre` está acotado por el tamaño de lo vivo, y el bucle termina. Al terminar, `scan = libre`: no quedan campos por revisar, y por la invariante todos apuntan al destino. Toda celda alcanzable se copió porque es una raíz o es un campo de una celda alcanzable, que fue revisada.
 
 ∎
 
@@ -207,7 +207,7 @@ El **marcado tricolor** (Dijkstra, Lamport, Martin, Scholten y Steffens, 1978) l
 
 **Teorema 13.4** (la invariante tricolor fuerte garantiza que no se libera nada vivo). Si en todo momento ningún objeto negro apunta a uno blanco, entonces, cuando no queden grises, todo objeto alcanzable es negro.
 
-**Demostración · [Teorema 13.4](https://aaramirez.github.io/compiladores/13-recoleccion-de-basura.html#c13-teo-tricolor).** Supón que al terminar un objeto alcanzable $v$ es blanco, con un camino desde una raíz. Las raíces son grises o negras; sea $u$ el último objeto del camino que no es blanco (negro, porque no quedan grises) y $w$ su sucesor, blanco. Entonces un negro apunta a un blanco, lo que contradice la invariante. $\blacksquare$
+**Demostración · [Teorema 13.4](https://aaramirez.github.io/compiladores/13-recoleccion-de-basura.html#c13-teo-tricolor).** Supón que al terminar un objeto alcanzable $v$ es blanco, con un camino desde una raíz. Las raíces son grises o negras; sea $u$ el último objeto del camino que no es blanco (negro, porque no quedan grises) y $w$ su sucesor, blanco. Entonces un negro apunta a un blanco, lo que contradice la invariante.
 
 ∎
 

@@ -109,7 +109,7 @@ function cubrir(n: Nodo, patrones: Patron[]): Cobertura {
 
 **Teorema 12.1** (la programación dinámica da la cobertura óptima de un árbol). Para un árbol y un conjunto de patrones tales que algún patrón casa en cada nodo, el algoritmo anterior devuelve una cobertura de costo mínimo, en tiempo $O(n \cdot |P| \cdot t)$ con $n$ nodos, $|P|$ patrones y $t$ el tamaño máximo de un patrón.
 
-**Demostración · [Teorema 12.1](https://aaramirez.github.io/compiladores/12-seleccion-y-asignacion-de-registros.html#c12-teo-cobertura).** Por inducción sobre la altura de $v$. Una hoja que es un registro cuesta 0 y no hay nada que cubrir. Sea $v$ interno y $\mathcal{T}$ una cobertura óptima de su subárbol. Su patrón en la raíz, $p^*$, casa en $v$ y deja los agujeros $v_1, \dots, v_m$; el resto de $\mathcal{T}$ cubre cada $v_i$ por separado, sin compartir nada entre agujeros distintos, así que su costo es $\text{costo}(p^*) + \sum_i \text{costo}(\mathcal{T}_i)$, con $\mathcal{T}_i$ una cobertura de $v_i$. Por la hipótesis, $C(v_i)$ es el mínimo de esas coberturas, luego $\text{costo}(\mathcal{T}) \ge \text{costo}(p^*) + \sum_i C(v_i)$, que es el valor que el algoritmo considera para $p^*$; el mínimo sobre todos los patrones no puede ser mayor. Y el algoritmo construye una cobertura de ese costo. Cada nodo se calcula una vez y casar un patrón cuesta $O(t)$. $\blacksquare$
+**Demostración · [Teorema 12.1](https://aaramirez.github.io/compiladores/12-seleccion-y-asignacion-de-registros.html#c12-teo-cobertura).** Por inducción sobre la altura de $v$. Una hoja que es un registro cuesta 0 y no hay nada que cubrir. Sea $v$ interno y $\mathcal{T}$ una cobertura óptima de su subárbol. Su patrón en la raíz, $p^*$, casa en $v$ y deja los agujeros $v_1, \dots, v_m$; el resto de $\mathcal{T}$ cubre cada $v_i$ por separado, sin compartir nada entre agujeros distintos, así que su costo es $\text{costo}(p^*) + \sum_i \text{costo}(\mathcal{T}_i)$, con $\mathcal{T}_i$ una cobertura de $v_i$. Por la hipótesis, $C(v_i)$ es el mínimo de esas coberturas, luego $\text{costo}(\mathcal{T}) \ge \text{costo}(p^*) + \sum_i C(v_i)$, que es el valor que el algoritmo considera para $p^*$; el mínimo sobre todos los patrones no puede ser mayor. Y el algoritmo construye una cobertura de ese costo. Cada nodo se calcula una vez y casar un patrón cuesta $O(t)$.
 
 ∎
 
@@ -157,7 +157,7 @@ Hay una razón de fondo para no esperar que el problema sea fácil:
 
 **Teorema 12.3** (todo grafo es el grafo de interferencia de algún programa). Para todo grafo $G$ existe un programa cuyo grafo de interferencia es $G$.
 
-**Demostración · [Teorema 12.3](https://aaramirez.github.io/compiladores/12-seleccion-y-asignacion-de-registros.html#c12-teo-chaitin).** Dado $G = (V, E)$, sea una variable por vértice. Para cada arista $\{u, v\} \in E$ se emite `u = 1; v = 2; escribir u, v`: al definir `v`, `u` está viva (se lee después), así que $u$ y $v$ interfieren. Para cada vértice aislado, `u = 1; escribir u, u`. Fuera del trozo de su arista, cada variable se redefine antes de leerse, por lo que está muerta: dos variables que no comparten arista nunca están vivas a la vez. $\blacksquare$
+**Demostración · [Teorema 12.3](https://aaramirez.github.io/compiladores/12-seleccion-y-asignacion-de-registros.html#c12-teo-chaitin).** Dado $G = (V, E)$, sea una variable por vértice. Para cada arista $\{u, v\} \in E$ se emite `u = 1; v = 2; escribir u, v`: al definir `v`, `u` está viva (se lee después), así que $u$ y $v$ interfieren. Para cada vértice aislado, `u = 1; escribir u, u`. Fuera del trozo de su arista, cada variable se redefine antes de leerse, por lo que está muerta: dos variables que no comparten arista nunca están vivas a la vez.
 
 ∎
 
@@ -169,7 +169,7 @@ Asignar registros es **colorear** el grafo con $k$ colores, uno por registro, de
 
 **Teorema 12.4** (simplificar: un vértice de grado menor que k se puede dejar para el final). Si $v$ tiene menos de $k$ vecinos en $G$, entonces $G$ es $k$-coloreable si y solo si $G - v$ lo es.
 
-**Demostración · [Teorema 12.4](https://aaramirez.github.io/compiladores/12-seleccion-y-asignacion-de-registros.html#c12-teo-kempe).** Si $G$ es $k$-coloreable, la misma coloración restringida a $G - v$ sirve. Al revés, dada una coloración de $G - v$ con $k$ colores, los vecinos de $v$ usan a lo sumo $\deg(v) < k$ colores distintos, así que queda al menos uno libre para $v$. $\blacksquare$
+**Demostración · [Teorema 12.4](https://aaramirez.github.io/compiladores/12-seleccion-y-asignacion-de-registros.html#c12-teo-kempe).** Si $G$ es $k$-coloreable, la misma coloración restringida a $G - v$ sirve. Al revés, dada una coloración de $G - v$ con $k$ colores, los vecinos de $v$ usan a lo sumo $\deg(v) < k$ colores distintos, así que queda al menos uno libre para $v$.
 
 ∎
 
@@ -180,7 +180,7 @@ De ahí sale el algoritmo en dos fases:
 
 **Teorema 12.5** (simplificar y seleccionar siempre colorea si simplificar vació el grafo). Si la fase de simplificar quita todos los vértices, la de seleccionar colorea cada uno con a lo sumo $k$ colores, sin conflicto.
 
-**Demostración · [Teorema 12.5](https://aaramirez.github.io/compiladores/12-seleccion-y-asignacion-de-registros.html#c12-teo-seleccionar).** Por inducción sobre el orden de desapilado. Al desapilar $v$, los únicos vecinos ya coloreados son los que quedaban en el grafo cuando $v$ se quitó (los que se quitaron antes están más abajo en la pila y se desapilan después). Eran menos de $k$, así que usan menos de $k$ colores y hay uno libre. $\blacksquare$
+**Demostración · [Teorema 12.5](https://aaramirez.github.io/compiladores/12-seleccion-y-asignacion-de-registros.html#c12-teo-seleccionar).** Por inducción sobre el orden de desapilado. Al desapilar $v$, los únicos vecinos ya coloreados son los que quedaban en el grafo cuando $v$ se quitó (los que se quitaron antes están más abajo en la pila y se desapilan después). Eran menos de $k$, así que usan menos de $k$ colores y hay uno libre.
 
 ∎
 
@@ -319,7 +319,7 @@ function barridoLineal(ints: Intervalo[], R: number): Map<string, number | "pila
 
 **Teorema 12.7** (el barrido lineal no comparte un registro entre intervalos que se solapan). En todo momento, los intervalos activos tienen registros distintos, así que dos intervalos que se solapan nunca reciben el mismo registro.
 
-**Demostración · [Teorema 12.7](https://aaramirez.github.io/compiladores/12-seleccion-y-asignacion-de-registros.html#c12-teo-barrido).** Un registro entra a la lista de libres solo cuando su intervalo expira (su fin es menor o igual que el inicio del que llega) o cuando se derrama. Al asignarlo a un intervalo $i$ sale de la lista y queda activo hasta que expire. Mientras un intervalo está activo, su registro no está en la lista, y nadie más lo recibe; cuando $i$ llega, todos los activos tienen fin mayor que su inicio, es decir, **son los que se solapan con $i$**, y $i$ toma un registro que no es de ninguno de ellos. Al derramar $j$ para dar su registro a $i$, $j$ sale de los activos, así que el registro no queda en dos a la vez. $\blacksquare$
+**Demostración · [Teorema 12.7](https://aaramirez.github.io/compiladores/12-seleccion-y-asignacion-de-registros.html#c12-teo-barrido).** Un registro entra a la lista de libres solo cuando su intervalo expira (su fin es menor o igual que el inicio del que llega) o cuando se derrama. Al asignarlo a un intervalo $i$ sale de la lista y queda activo hasta que expire. Mientras un intervalo está activo, su registro no está en la lista, y nadie más lo recibe; cuando $i$ llega, todos los activos tienen fin mayor que su inicio, es decir, **son los que se solapan con $i$**, y $i$ toma un registro que no es de ninguno de ellos. Al derramar $j$ para dar su registro a $i$, $j$ sale de los activos, así que el registro no queda en dos a la vez.
 
 ∎
 

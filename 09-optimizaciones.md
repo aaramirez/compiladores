@@ -67,7 +67,7 @@ function sccp(f: Funcion): Funcion {
 
 **Teorema 9.3** (terminación y seguridad de la propagación condicional). (a) El algoritmo termina tras a lo más $|B|\,(2|V| + 1)$ visitas de bloques ($B$ los bloques, $V$ las variables). (b) Es **seguro**: si afirma que $x$ vale $c$ al entrar a un bloque, en toda ejecución que llega a él $x$ vale $c$, y todo bloque que se ejecuta de verdad figura como alcanzado.
 
-**Demostración · [Teorema 9.3](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-teo-sccp).** (a) Un bloque se visita porque su estado de entrada **bajó** (o por ser el primero). El estado tiene $|V|$ posiciones, cada una baja a lo más dos veces ($\top \to c \to \bot$, por la altura 2), de modo que un bloque entra a la cola a lo más $2|V| + 1$ veces. (b) Por inducción sobre la longitud de una ejecución real. Al inicio solo la entrada es alcanzada y los parámetros son $\bot$: no se afirma nada. Si la afirmación vale al llegar a un bloque, el estado a su salida es correcto porque `evaluar` solo pliega con operandos que la hipótesis garantiza. Si la condición de un `si` es constante, la ejecución real solo puede tomar la rama declarada ejecutable. Y el estado de un bloque es el encuentro de los de sus predecesores **ejecutables**, cota inferior de lo que cada ejecución trae. $\blacksquare$
+**Demostración · [Teorema 9.3](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-teo-sccp).** (a) Un bloque se visita porque su estado de entrada **bajó** (o por ser el primero). El estado tiene $|V|$ posiciones, cada una baja a lo más dos veces ($\top \to c \to \bot$, por la altura 2), de modo que un bloque entra a la cola a lo más $2|V| + 1$ veces. (b) Por inducción sobre la longitud de una ejecución real. Al inicio solo la entrada es alcanzada y los parámetros son $\bot$: no se afirma nada. Si la afirmación vale al llegar a un bloque, el estado a su salida es correcto porque `evaluar` solo pliega con operandos que la hipótesis garantiza. Si la condición de un `si` es constante, la ejecución real solo puede tomar la rama declarada ejecutable. Y el estado de un bloque es el encuentro de los de sus predecesores **ejecutables**, cota inferior de lo que cada ejecución trae.
 
 ∎
 
@@ -112,7 +112,7 @@ function muerto(f: Funcion): Funcion {
 
 **Teorema 9.4** (borrar una definición muerta es correcto). Si $i$ es pura, define $x$ y $x$ no está viva tras $i$, borrar $i$ no cambia el comportamiento. Repetir el borrado hasta que nada se borre termina.
 
-**Demostración · [Teorema 9.4](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-teo-muerto).** Que $x$ no esté viva significa que en ningún camino posterior se lee antes de redefinirse, así que nadie observa el valor que escribe $i$; como $i$ es pura no hace nada más (no falla, no escribe en memoria), y el resto de la ejecución es idéntica. Cada borrado quita una instrucción de un número finito, así que el proceso termina. Repetir sirve porque borrar $i$ puede dejar sin uso a sus operandos. $\blacksquare$
+**Demostración · [Teorema 9.4](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-teo-muerto).** Que $x$ no esté viva significa que en ningún camino posterior se lee antes de redefinirse, así que nadie observa el valor que escribe $i$; como $i$ es pura no hace nada más (no falla, no escribe en memoria), y el resto de la ejecución es idéntica. Cada borrado quita una instrucción de un número finito, así que el proceso termina. Repetir sirve porque borrar $i$ puede dejar sin uso a sus operandos.
 
 ∎
 
@@ -132,7 +132,7 @@ Su RI tiene 15 instrucciones: `r * r` se calcula cuatro veces. Reutilizar un res
 
 **Teorema 9.5** (la numeración sobre el árbol de dominadores). Sean $x_1 = e$ en el bloque $A$ y $x_2 = e'$ en $B$, con la misma operación y operandos que son nombres de **una sola definición**, y $A$ domina a $B$. Entonces $e' = e$ siempre que $x_2$ se calcula, y $x_2$ puede sustituirse por $x_1$.
 
-**Demostración · [Teorema 9.5](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-teo-gvn).** En una ejecución que llega a $B$, tomemos la última ejecución de $A$ anterior: existe, porque $A$ domina a $B$. Cada operando tiene una sola definición, que domina a $A$ (el programa es estricto). Si esa definición se ejecutara entre $A$ y $B$ estaría en un ciclo que contiene a ambos, y el camino desde ella hasta $B$ pasaría antes por $A$ (que domina a $B$): contradice que fuera la última ejecución de $A$. Los operandos valen lo mismo en $B$ que en $A$, y $x_1$, con una sola definición, no cambió. $\blacksquare$
+**Demostración · [Teorema 9.5](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-teo-gvn).** En una ejecución que llega a $B$, tomemos la última ejecución de $A$ anterior: existe, porque $A$ domina a $B$. Cada operando tiene una sola definición, que domina a $A$ (el programa es estricto). Si esa definición se ejecutara entre $A$ y $B$ estaría en un ciclo que contiene a ambos, y el camino desde ella hasta $B$ pasaría antes por $A$ (que domina a $B$): contradice que fuera la última ejecución de $A$. Los operandos valen lo mismo en $B$ que en $A$, y $x_1$, con una sola definición, no cambió.
 
 ∎
 
@@ -174,7 +174,7 @@ La **expansión en línea** (*inlining*) reemplaza una llamada por una copia del
 
 **Lema 9.6** (el código crece de forma acotada). Con umbral $U$, expansión de abajo hacia arriba y tamaños medidos después de expandir, cada llamada expandida agrega a lo más $2U + P + 1$ instrucciones ($P$ los parámetros), y las llamadas expandidas en $f$ son solo las llamadas candidatas de su cuerpo original: el tamaño final es a lo más $|f| + s_f\,(2U + P + 1)$.
 
-**Demostración · [Lema 9.6](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-lema-enlinea).** La llamada se reemplaza por $P$ copias de argumentos, las $c \le U$ instrucciones llamadas (cada `ret` agrega una copia, a lo más $U$ más) y un salto: a lo más $2U + P + 1$. Una función ya procesada no contiene llamadas a candidatas (se expandieron al procesarla), salvo recursivas, que no lo son; copiar su cuerpo no trae nuevas expansiones. Medir **después** impide el crecimiento exponencial: si $f_1$ llama dos veces a $f_2$, que llama dos veces a $f_3$…, medir el tamaño original duplicaría $d$ veces, mientras que con la medida posterior una función apenas supera $U$ deja de ser candidata. $\blacksquare$
+**Demostración · [Lema 9.6](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-lema-enlinea).** La llamada se reemplaza por $P$ copias de argumentos, las $c \le U$ instrucciones llamadas (cada `ret` agrega una copia, a lo más $U$ más) y un salto: a lo más $2U + P + 1$. Una función ya procesada no contiene llamadas a candidatas (se expandieron al procesarla), salvo recursivas, que no lo son; copiar su cuerpo no trae nuevas expansiones. Medir **después** impide el crecimiento exponencial: si $f_1$ llama dos veces a $f_2$, que llama dos veces a $f_3$…, medir el tamaño original duplicaría $d$ veces, mientras que con la medida posterior una función apenas supera $U$ deja de ser candidata.
 
 ∎
 
@@ -236,7 +236,7 @@ Sin la pasada el valor tarda 103 marcos en volver; con ella, 1, y las ejecutadas
 
 **Teorema 9.8** (la llamada de cola no cambia el resultado y ahorra la pila). Reemplazar `t = llamar g(a); ret t` por `cola g(a)` no cambia el valor devuelto, y una cadena de $k$ llamadas de cola usa un marco en lugar de $k$.
 
-**Demostración · [Teorema 9.8](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-teo-cola).** Con la pareja, `g` corre en un marco nuevo, devuelve $v$ a `t` y `ret t` lo devuelve a quien llamó. Con `cola`, `g` corre en el marco de la función, que ya no se necesita (tras la llamada solo queda el `ret`, que no lee nada más), y su `ret v` devuelve $v$ directamente a quien llamó: el mismo valor. En una cadena $f_1 \to f_2 \to \dots \to f_k$ cada llamada reemplaza el marco de la anterior, así que hay uno solo. $\blacksquare$
+**Demostración · [Teorema 9.8](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-teo-cola).** Con la pareja, `g` corre en un marco nuevo, devuelve $v$ a `t` y `ret t` lo devuelve a quien llamó. Con `cola`, `g` corre en el marco de la función, que ya no se necesita (tras la llamada solo queda el `ret`, que no lee nada más), y su `ret v` devuelve $v$ directamente a quien llamó: el mismo valor. En una cadena $f_1 \to f_2 \to \dots \to f_k$ cada llamada reemplaza el marco de la anterior, así que hay uno solo.
 
 ∎
 
@@ -276,7 +276,7 @@ Su ciclo calcula `i * 4` y `n * n` en cada vuelta: 13 instrucciones de RI, 96 ej
 
 **Lema 9.9** (cuándo se puede sacar una instrucción del ciclo). Una instrucción invariante `x = e` puede moverse al preencabezado si (a) **no puede fallar ni tener efectos** (aritmética sin división por divisor no literal, copias, `es_vacia`), (b) $x$ tiene **una sola definición** en el ciclo y (c) $x$ **no está viva** a la entrada del encabezado.
 
-**Demostración · [Lema 9.9](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-lema-invariante).** Con (a), ejecutarla antes de tiempo, incluso con cero vueltas, no cambia nada observable salvo $x$. Con (c) nadie lee un valor anterior de $x$, así que sobrescribirlo antes no afecta a ninguna lectura. Con (b) y operandos que no cambian, $e$ da en cada vuelta el valor de la entrada. $\blacksquare$
+**Demostración · [Lema 9.9](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-lema-invariante).** Con (a), ejecutarla antes de tiempo, incluso con cero vueltas, no cambia nada observable salvo $x$. Con (c) nadie lee un valor anterior de $x$, así que sobrescribirlo antes no afecta a ninguna lectura. Con (b) y operandos que no cambian, $e$ da en cada vuelta el valor de la entrada.
 
 ∎
 
@@ -286,7 +286,7 @@ La condición (a) es la que se olvida. Con `100 / d` en el ciclo, si se saca y e
 
 **Lema 9.10** (el acumulador de la reducción de fuerza). Si la única definición de `i` en el ciclo es `i = i + k` y $c$ es invariante, basta agregar al preencabezado $s = i \cdot c$ y justo después de la definición de `i` la instrucción $s = s + k \cdot c$. Entonces $s = i \cdot c$ en todo punto salvo entre esas dos, y `t = i * c` puede reemplazarse por `t = s`.
 
-**Demostración · [Lema 9.10](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-lema-fuerza).** Por inducción en las vueltas. A la entrada, $s = i \cdot c$. Si vale al comenzar una vuelta, solo la pareja adyacente cambia `i` y $s$, y deja $s' = ic + kc = (i + k)c = i'c$. Al ser consecutivas, ninguna instrucción puede observar el desajuste. $\blacksquare$
+**Demostración · [Lema 9.10](https://aaramirez.github.io/compiladores/09-optimizaciones.html#c9-lema-fuerza).** Por inducción en las vueltas. A la entrada, $s = i \cdot c$. Si vale al comenzar una vuelta, solo la pareja adyacente cambia `i` y $s$, y deja $s' = ic + kc = (i + k)c = i'c$. Al ser consecutivas, ninguna instrucción puede observar el desajuste.
 
 ∎
 

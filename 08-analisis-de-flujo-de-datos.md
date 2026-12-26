@@ -163,7 +163,7 @@ Hay dos preguntas que contestar, y las dos tienen demostración.
 
 **Es un punto fijo.** Al terminar, la última pasada no cambió nada: $x_i = F_i(x)$ para todo $i$. Es $x = F(x)$.
 
-**Es el menor.** Sea $y$ cualquier punto fijo, $F(y) = y$. Se muestra que $x \sqsubseteq y$ en todo momento. Al empezar, $x = \bot \sqsubseteq y$. Si $x \sqsubseteq y$ y se recalcula el bloque $i$, el valor nuevo es $F_i(x) \sqsubseteq F_i(y) = y_i$ por monotonía. Al terminar, $x \sqsubseteq y$ para todo punto fijo $y$. $\blacksquare$
+**Es el menor.** Sea $y$ cualquier punto fijo, $F(y) = y$. Se muestra que $x \sqsubseteq y$ en todo momento. Al empezar, $x = \bot \sqsubseteq y$. Si $x \sqsubseteq y$ y se recalcula el bloque $i$, el valor nuevo es $F_i(x) \sqsubseteq F_i(y) = y_i$ por monotonía. Al terminar, $x \sqsubseteq y$ para todo punto fijo $y$.
 
 ∎
 
